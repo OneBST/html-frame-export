@@ -218,7 +218,7 @@ export async function encodeOffline(env,source,raw,opts,log){
   try{
    report=await exportSharedTexture({html:source,url:opts.url,raw:h264,start:opts.start,count:opts.count,
     settleFrames:opts.sharedTextureSettleFrames??0,scale:opts.sharedTextureScale??2,
-    encoder,electron:runtime.electron,bridge:runtime.bridge})
+    encoder,electron:runtime.electron,bridge:runtime.bridge,adapter:opts.sharedTextureAdapter})
   }catch(error){
    // Do not hide a failed frame or a partial hardware bitstream by re-rendering.
    if(backend!=='auto'||!runtime.canScreenshot||fs.existsSync(h264))throw error
@@ -241,7 +241,8 @@ export async function encodeOffline(env,source,raw,opts,log){
 
 /** Export a half-open interval. Only publish an MP4 after full validation. */
 export async function exportHtml({html,url,output,start=0,end,audio,encoder='auto',workers=1,settleFrames=1,
- backend='auto',electron,sharedTextureBridge,sharedTextureScale=2,sharedTextureSettleFrames=0,chrome,moduleRoot}){
+ backend='auto',electron,sharedTextureBridge,sharedTextureScale=2,sharedTextureSettleFrames=0,sharedTextureAdapter,
+ chrome,moduleRoot}){
  const began=performance.now()
  must(Number.isSafeInteger(start)&&Number.isSafeInteger(end)&&start>=0&&end>start,'无效帧区间')
  must(Number.isInteger(workers)&&workers>=1&&workers<=4,'workers 取值 1 到 4')
@@ -258,7 +259,8 @@ export async function exportHtml({html,url,output,start=0,end,audio,encoder='aut
   const stream=probe(audio).streams.find(s=>s.codec_type==='audio')
   must(stream&&Number(stream.duration)*60>=end-1,'音轨未覆盖导出区间')
  }
- const opts={url,start,count:end-start,workers,settleFrames,backend,encoder,sharedTextureScale,sharedTextureSettleFrames}
+ const opts={url,start,count:end-start,workers,settleFrames,backend,encoder,sharedTextureScale,sharedTextureSettleFrames,
+  sharedTextureAdapter}
  const dir=path.dirname(path.resolve(output))
  fs.mkdirSync(dir,{recursive:true})
  const job=fs.mkdtempSync(path.join(dir,'.html-export-'))

@@ -119,3 +119,7 @@ Electron 主进程加载本地 CommonJS 或 Node-API 模块，可直接导出桥
 `node --test test.mjs` 不需要显卡。硬件验证请分别在目标机器运行 `--doctor`，再用含转场和实际素材的短片复查。
 
 从源码目录运行 `npm run test:integration`，或用 `node verify-export.mjs --avc` 追加 B 帧、倒序跳转和末帧检查（需要 libx264 和 WebCodecs）。测试使用临时目录和随机本机端口，对已配置的后端分别导出短片，再从解码画面中独立读回帧号和贴底色条。两种后端都可用时还会模拟桥启动异常。缺图、黑帧和中途失败的测试预期会产生错误提示，最后查看 PASS 和退出码。测试不使用外部素材。
+
+### 多显卡适配器选择
+
+可选的 `--adapter` 参数会原样传给外部桥的 `options.adapter`。在 Intel 核显与独立 NVIDIA GPU 同时存在的机器上，可以填写桥支持的 DXGI LUID 或设备标识，让桥固定选择目标适配器。工具不会枚举磁盘、读取注册表或把本机路径写入报告。
