@@ -11,10 +11,11 @@ const usage=`html-frame-export input.html output.mp4 --end N [--url http://127.0
   --workers 1..4  --settleFrames 0..2          --chrome FILE
   --electron FILE  --bridge FILE              --ffmpeg-bin DIR
   --sharedTextureScale 1..4                   --sharedTextureSettleFrames 0..2
+  --width PX --height PX --fps N              Output dimensions and frame rate
   --adapter LUID-or-bridge-device-id
   --doctor   Check configured tools and export a short test clip`
 const strings=['url','audio','start','end','workers','settleFrames','backend','encoder','electron','bridge',
- 'sharedTextureScale','sharedTextureSettleFrames','adapter','chrome','ffmpeg-bin']
+ 'sharedTextureScale','sharedTextureSettleFrames','adapter','width','height','fps','chrome','ffmpeg-bin']
 async function main(){
  const {values:v,positionals}=parseArgs({allowPositionals:true,options:{
   ...Object.fromEntries(strings.map(key=>[key,{type:'string'}])),
@@ -24,7 +25,7 @@ async function main(){
  if(v['ffmpeg-bin'])process.env.HTML_EXPORT_FFMPEG_BIN=path.resolve(v['ffmpeg-bin'])
  const opts={backend:v.backend,encoder:v.encoder,electron:v.electron,sharedTextureBridge:v.bridge,
   sharedTextureAdapter:v.adapter,chrome:v.chrome}
- for(const key of ['workers','settleFrames','sharedTextureScale','sharedTextureSettleFrames'])
+ for(const key of ['workers','settleFrames','sharedTextureScale','sharedTextureSettleFrames','width','height','fps'])
   if(v[key]!=null)opts[key]=Number(v[key])
  if(v.doctor){
   const rt=resolveRuntime(opts)

@@ -80,3 +80,13 @@ test('only configured files and exact names directly on PATH qualify',t=>{
  assert.throws(()=>requireBackend(resolveRuntime({backend:'shared-texture',electron:stale},env)),/--electron/)
  assert.throws(()=>resolveRuntime({backend:'typo'},env),/backend/)
 })
+
+
+test('output dimensions, frame rate and audio sampling are configurable',()=>{
+ const custom={...video,width:1280,height:720,avg_frame_rate:'30/1',r_frame_rate:'30/1',nb_frames:'30',duration:'1'}
+ assert.equal(verifyStreams({streams:[custom]},30,false,false,{width:1280,height:720,fps:30}).video,custom)
+ const audioArgs=muxArgs('master.wav',{start:15,count:30,fps:30})
+ assert.match(audioArgs[audioArgs.indexOf('-af')+1],/start_sample=24000:end_sample=72000/)
+ assert.equal(videoArgs('cpu',{fps:30})[videoArgs('cpu',{fps:30}).indexOf('-g')+1],'60')
+ assert.equal(pipeArgs({name:'cpu',upload:false},{fps:24})[pipeArgs({name:'cpu',upload:false},{fps:24}).indexOf('-framerate')+1],'24')
+})

@@ -1,6 +1,6 @@
 # html-frame-export
 
-按帧导出本地 HTML，生成 3840×2160、60 fps、逐行 H.264 MP4。可选外部音轨。适用于能按帧号绘制的 DOM、SVG、Canvas 和本地录屏合成页面。
+按帧导出本地 HTML，默认生成 3840×2160、60 fps、逐行 H.264 MP4。宽度、高度和帧率可通过 CLI 或 Node API 配置。适用于能按帧号绘制的 DOM、SVG、Canvas 和本地录屏合成页面。
 
 ## 先选运行方式
 
@@ -72,7 +72,7 @@ node cli.mjs input.html gpu.mp4 --end 600 --backend shared-texture --encoder nve
 node cli.mjs input.html cpu.mp4 --end 600 --backend screenshot --encoder cpu
 ```
 
-- 输出文件须为新的 MP4。区间为 `[start,end)`，从 0 开始，600 帧即 10 秒。浏览器静音。音轨以整条时间线的零点对齐，按每帧 800 个采样点裁切，输出 48 kHz 双声道 AAC。音轨过短会报错，允许至多一帧的尾部补齐。
+- 输出文件须为新的 MP4。`--width`、`--height` 和 `--fps` 控制输出规格，默认是 3840、2160 和 60。区间为 `[start,end)`，从 0 开始，600 帧即 10 秒。浏览器静音。音轨以整条时间线的零点对齐，按 48 kHz 与目标帧率计算采样点裁切，输出 48 kHz 双声道 AAC。音轨过短会报错，允许至多一帧的尾部补齐。
 - `--backend auto` 优先选已配置的共享纹理。缺少桥或启动失败时，若具备截图组件则改用截图。开始写入原始视频后出错会保留现场。显式指定后端时不跨后端回退。
 - `--encoder auto` 在截图路径依次实测 NVENC、QSV、CPU。试编码使用与正式导出一致的 PNG 输入管道。QSV 先试硬件上传，失败后再试普通上传。显式 `qsv`、`nvenc` 不自动换 CPU。`cpu` 使用截图路径的 libx264。
 - 截图默认 `--workers 1 --settleFrames 1`。可尝试 1–4 个独立浏览器和 0–2 次刷新等待。每个实例都有前台页面，避免后台标签页暂停绘制。多实例会增加内存和 GPU 占用。

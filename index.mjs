@@ -11,42 +11,45 @@ export {resolveRuntime} from './runtime.mjs'
 export {avcSource} from './avc.mjs'
 
 const must=(ok,why)=>{if(!ok)throw Error(why)}
-const fps=60
-export const checkAudio=(a,s)=>must(a&&Number.isFinite(+a.duration)&&Math.abs(+a.duration-s)<=1/fps+.0001,'旁白与时间轴时长相差超过1帧，请先核对完整音轨、停顿和尾音')
+const defaultWidth=3840,defaultHeight=2160,defaultFps=60
+export const checkAudio=(a,s,fps=defaultFps)=>must(a&&Number.isFinite(+a.duration)&&Math.abs(+a.duration-s)<=1/fps+.0001,'audio duration differs by more than one frame')
 export const run=(tool,args,input)=>execFileSync(['ffmpeg','ffprobe'].includes(tool)?mediaTool(tool):tool,args,{input,stdio:['pipe','pipe','pipe'],windowsHide:true,maxBuffer:96*1024*1024})
 export const probe=(file,count=false)=>JSON.parse(run('ffprobe',['-v','error',...(count?['-count_frames']:[]),
  '-show_entries','stream=codec_type,codec_name,width,height,field_order,avg_frame_rate,r_frame_rate,pix_fmt,color_space,sample_rate,channels,start_time,duration,duration_ts,time_base,nb_frames,nb_read_frames:format=duration',
  '-of','json','-i',Buffer.isBuffer(file)?'pipe:0':file],Buffer.isBuffer(file)?file:undefined))
-// At 48 kHz every 60p frame corresponds to exactly 800 samples.
+const audioSamples=(frame,fps)=>Math.round(frame*48000/fps)
 export function muxArgs(master,opts){
  if(!master)return ['-map','0:v:0','-an']
+ const fps=opts.fps??defaultFps
+ const startSample=audioSamples(opts.start,fps),endSample=audioSamples(opts.start+opts.count,fps)
  return ['-i',master,'-map','0:v:0','-map','1:a:0',
-  '-af','aresample=48000:async=0:first_pts=0,apad=whole_len='+(opts.start+opts.count)*800+',atrim=start_sample='+opts.start*800+':end_sample='+(opts.start+opts.count)*800+',asetpts=N/SR/TB',
+  '-af','aresample=48000:async=0:first_pts=0,apad=whole_len='+endSample+',atrim=start_sample='+startSample+':end_sample='+endSample+',asetpts=N/SR/TB',
   '-c:a','aac','-b:a','320k','-ar','48000','-ac','2']
 }
-export function verifyStreams(info,count,hasAudio,sample=false){
+export function verifyStreams(info,count,hasAudio,sample=false,options={}){
+ const width=options.width??defaultWidth,height=options.height??defaultHeight,fps=options.fps??defaultFps
  const list=info.streams
  const v=list.find(s=>s.codec_type==='video'),a=list.find(s=>s.codec_type==='audio')
- must(list.filter(s=>s.codec_type==='video').length===1&&v.codec_name==='h264'&&v.width===3840&&v.height===2160,
-  '成片应为单路H.264，3840×2160')
- must(v.field_order==='progressive'&&v.avg_frame_rate==='60/1'&&v.r_frame_rate==='60/1','成片未达到60帧逐行扫描')
+ must(list.filter(s=>s.codec_type==='video').length===1&&v.codec_name==='h264'&&v.width===width&&v.height===height,
+  '成片分辨率与请求不一致 '+width+'x'+height)
+ must(v.field_order==='progressive'&&v.avg_frame_rate===fps+'/1'&&v.r_frame_rate===fps+'/1','成片未达到'+fps+'帧逐行扫描')
  must(+((sample?v.nb_read_frames:v.nb_frames)??v.nb_read_frames)===count,'成片总帧数与清单不同')
  must(v.pix_fmt==='yuv420p','成片像素格式与兼容版预设不同')
  must(list.filter(s=>s.codec_type==='audio').length===(hasAudio?1:0),'成片音轨数量不符')
  if(hasAudio)must(a.codec_name==='aac'&&a.channels===2&&a.sample_rate==='48000','成片音轨应为48kHz双声道AAC')
  if(!sample){
   must(Math.abs(+v.duration*fps-count)<.01&&Math.abs(+v.start_time)<1/fps,'成片视频时长或起点不符')
-  if(hasAudio){checkAudio(a,count/fps);must(Math.abs(+a.start_time)<1/fps,'音频起点异常')}
+  if(hasAudio){checkAudio(a,count/fps,fps);must(Math.abs(+a.start_time)<1/fps,'音频起点异常')}
  }
  return {video:v,audio:a||null}
 }
 export function finishVideo(raw,master,opts,out){
  const tmp=path.join(out,'checking.mp4')
  run('ffmpeg',['-nostdin','-v','error','-xerror','-n','-i',raw,...muxArgs(master,opts),'-c:v','copy','-movie_timescale','48000','-movflags','+faststart',tmp])
- const streams=verifyStreams(probe(tmp),opts.count,!!master)
+ const streams=verifyStreams(probe(tmp),opts.count,!!master,false,{width:opts.width,height:opts.height,fps:opts.fps})
  const pts=run('ffprobe',['-v','error','-select_streams','v:0','-show_entries','packet=pts','-of','csv=p=0',tmp]).toString().trim().split(/\s+/).filter(Boolean).map(Number).sort((a,b)=>a-b)
  const [n,d]=streams.video.time_base.split('/').map(Number)
- must(pts.length===opts.count&&pts.every((p,i)=>p*n*60===i*d),'视频时间戳不连续')
+ must(pts.length===opts.count&&pts.every((p,i)=>Math.abs(p*n*opts.fps-i*d)<.01),'视频时间戳不连续')
  const checks=run('ffmpeg',['-nostdin','-v','error','-xerror','-i',tmp,'-map','0:v:0','-vf',
   'blackframe=amount=100:threshold=19,metadata=mode=print:key=lavfi.blackframe.pblack:file=-',
   '-fps_mode','passthrough','-progress','pipe:1','-f','null','-']).toString()
@@ -54,7 +57,7 @@ export function finishVideo(raw,master,opts,out){
  streams.decodedFrames=Number([...checks.matchAll(/^frame=(\d+)/gm)].at(-1)?.[1])
  must(streams.decodedFrames===opts.count,'解码帧数不符')
  if(master){
-  const samples=opts.count*800
+  const samples=audioSamples(opts.count,opts.fps??defaultFps)
   must(+streams.audio.duration_ts===samples&&streams.audio.time_base==='1/48000'&&+streams.audio.start_time===0,'音频呈现时长错误')
   const decoded=run('ffmpeg',['-nostdin','-v','error','-xerror','-i',tmp,'-map','0:a:0','-c:a','pcm_s16le','-f','framecrc','-'])
   streams.decodedSamples=decoded.toString().split(/\r?\n/).filter(line=>line.startsWith('0,'))
@@ -64,9 +67,11 @@ export function finishVideo(raw,master,opts,out){
  return {tmp,streams}
 }
 
-export function muxElementaryH264(raw,out){
- run('ffmpeg',['-nostdin','-v','error','-xerror','-n','-framerate','60','-f','h264','-i',raw,
-  '-c:v','copy','-bsf:v','setts=pts=N*20000:dts=N*20000:duration=20000:time_base=1/1200000',
+export function muxElementaryH264(raw,out,opts={}){
+ const fps=opts.fps??defaultFps
+ const frameTicks=1200000/fps
+ run('ffmpeg',['-nostdin','-v','error','-xerror','-n','-framerate',String(fps),'-f','h264','-i',raw,
+  '-c:v','copy','-bsf:v','setts=pts=N*'+frameTicks+':dts=N*'+frameTicks+':duration='+frameTicks+':time_base=1/1200000',
   '-video_track_timescale','1200000','-movflags','+faststart',out])
  return out
 }
@@ -78,22 +83,25 @@ const codecs={
 }
 export function videoArgs(name,options={}){
  const {codec,quality}=codecs[name]
+ const fps=options.fps??defaultFps
  const upload=name==='qsv'&&options.upload!==false?',hwupload':''
  return ['-an','-vf','scale=out_color_matrix=bt709:out_range=tv,format='+(name==='cpu'?'yuv420p':'nv12')+upload+',setsar=1,setfield=prog',
   '-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709','-color_range','tv',
-  '-c:v',codec,...quality,'-g','120','-bf','0','-fps_mode','passthrough']
+  '-c:v',codec,...quality,'-g',String(Math.max(1,Math.round(fps*2))),'-bf','0','-fps_mode','passthrough']
 }
 // FFmpeg versions disagree on whether -thread_queue_size is an input option.
 // Use the same pipe for the probe and export, with backpressure in Node.
-export function pipeArgs(encoder){
+export function pipeArgs(encoder,options={}){
+ const fps=options.fps??defaultFps
  const hardware=encoder.name==='qsv'&&encoder.upload?['-init_hw_device','qsv=hw','-filter_hw_device','hw']:[]
  return ['-nostdin','-hide_banner','-loglevel','error','-xerror',...hardware,'-n','-f','image2pipe',
-  '-framerate','60','-c:v','png','-i','pipe:0',...videoArgs(encoder.name,encoder),'-video_track_timescale','60000']
+  '-framerate',String(fps),'-c:v','png','-i','pipe:0',...videoArgs(encoder.name,{...options,fps}),'-video_track_timescale','60000']
 }
-export function selectEncoder(request='auto'){
+export function selectEncoder(request='auto',options={}){
  if(request!=='auto'&&!Object.hasOwn(codecs,request))throw Error('编码器应为 auto、nvenc、qsv 或 cpu')
+ const width=options.width??defaultWidth,height=options.height??defaultHeight,fps=options.fps??defaultFps
  const ffmpeg=mediaTool('ffmpeg')
- const probeFrame=execFileSync(ffmpeg,['-nostdin','-v','error','-f','lavfi','-i','color=c=gray:s=3840x2160:r=60',
+ const probeFrame=execFileSync(ffmpeg,['-nostdin','-v','error','-f','lavfi','-i','color=c=gray:s='+width+'x'+height+':r='+fps,
   '-frames:v','1','-pix_fmt','rgb24','-c:v','png','-threads:v','2','-compression_level','1','-f','image2pipe','pipe:1'],
   {timeout:30000,windowsHide:true,stdio:'pipe',maxBuffer:4*1024*1024})
  const input=Buffer.concat(Array(4).fill(probeFrame))
@@ -101,7 +109,7 @@ export function selectEncoder(request='auto'){
  for(const name of request==='auto'?Object.keys(codecs):[request]){
   const variants=name==='qsv'?[true,false]:[false]
   for(const upload of variants)try{
-   execFileSync(ffmpeg,[...pipeArgs({name,upload}),'-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'],
+   execFileSync(ffmpeg,[...pipeArgs({name,upload},{width,height,fps}),'-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'],
     {input,timeout:30000,windowsHide:true,stdio:'pipe'})
    return {name,codec:codecs[name].codec,upload,failures}
   }catch(e){failures.push(name+(upload?' hwupload':'')+' '+(e.stderr?.toString().trim()||e.message).slice(0,500))}
@@ -115,13 +123,14 @@ async function setup(page,source,timing,opts){
  page.on('requestfailed',r=>{
   if(['script','stylesheet','font'].includes(r.resourceType()))errors.push('页面资源加载失败 '+r.resourceType())
  })
- await page.setViewport({width:1920,height:1080,deviceScaleFactor:2})
+ const cssWidth=opts.width/2,cssHeight=opts.height/2
+ await page.setViewport({width:cssWidth,height:cssHeight,deviceScaleFactor:2})
  await page.setOfflineMode(!opts.url)
  await page.goto(opts.url||pathToFileURL(source).href,{waitUntil:'domcontentloaded',timeout:30000})
  console.log('正在加载本地字体和图片')
- await page.evaluate(pageAdapter.preparePage,{height:1080,localFile:!opts.url,settle:opts.settleFrames??1,mark:false})
+ await page.evaluate(pageAdapter.preparePage,{width:cssWidth,height:cssHeight,fps:opts.fps,localFile:!opts.url,settle:opts.settleFrames??1,mark:false})
  const session=await page.createCDPSession()
- await session.send('Emulation.setDeviceMetricsOverride',{width:1920,height:1080,deviceScaleFactor:2,mobile:false})
+ await session.send('Emulation.setDeviceMetricsOverride',{width:cssWidth,height:cssHeight,deviceScaleFactor:2,mobile:false})
  return async n=>{
   const [id,draw,paint]=await page.evaluate(n=>window.__htmlExportStep(n),n)
   must(id===n,'Invalid frame acknowledgement')
@@ -129,7 +138,7 @@ async function setup(page,source,timing,opts){
   timing.paintWait+=paint
   const start=performance.now()
   let data
-  const screenshot={format:'png',fromSurface:true,clip:{x:0,y:0,width:1920,height:1080,scale:1}}
+  const screenshot={format:'png',fromSurface:true,clip:{x:0,y:0,width:cssWidth,height:cssHeight,scale:1}}
   try{
    ({data}=await session.send('Page.captureScreenshot',{...screenshot,optimizeForSpeed:true}))
   }catch(e){
@@ -139,7 +148,7 @@ async function setup(page,source,timing,opts){
   timing.screenshot+=performance.now()-start
   if(errors.length)throw Error(errors[0])
   const png=Buffer.from(data,'base64')
-  if(png.readUInt32BE(16)!==3840||png.readUInt32BE(20)!==2160)throw Error('截图尺寸错误 '+png.readUInt32BE(16)+'x'+png.readUInt32BE(20))
+  if(png.readUInt32BE(16)!==opts.width||png.readUInt32BE(20)!==opts.height)throw Error('截图尺寸错误 '+png.readUInt32BE(16)+'x'+png.readUInt32BE(20))
   return png
  }
 }
@@ -167,7 +176,7 @@ async function encodeScreenshot(env,source,raw,opts,log){
    browsers.push(browser)
    pages.push(await setup(await browser.newPage(),source,timing,opts))
   }
-  const args=[...pipeArgs(env.encoder),raw]
+  const args=[...pipeArgs(env.encoder,{width:opts.width,height:opts.height,fps:opts.fps}),raw]
   fs.writeFileSync(log,JSON.stringify(args.slice(0,-1))+'\n',{flag:'wx'})
   child=spawn(mediaTool('ffmpeg'),args,{windowsHide:true,stdio:['pipe','ignore','pipe']})
   child.stderr.on('data',b=>fs.appendFileSync(log,b))
@@ -216,9 +225,9 @@ export async function encodeOffline(env,source,raw,opts,log){
   must(!fs.existsSync(h264)&&!fs.existsSync(raw),'临时输出已存在')
   let report
   try{
-   report=await exportSharedTexture({html:source,url:opts.url,raw:h264,start:opts.start,count:opts.count,
+   report=await exportSharedTexture({html:source,url:opts.url,raw:h264,start:opts.start,count:opts.count,width:opts.width,height:opts.height,
     settleFrames:opts.sharedTextureSettleFrames??0,scale:opts.sharedTextureScale??2,
-    encoder,electron:runtime.electron,bridge:runtime.bridge,adapter:opts.sharedTextureAdapter})
+    encoder,fps:opts.fps,electron:runtime.electron,bridge:runtime.bridge,adapter:opts.sharedTextureAdapter})
   }catch(error){
    // Do not hide a failed frame or a partial hardware bitstream by re-rendering.
    if(backend!=='auto'||!runtime.canScreenshot||fs.existsSync(h264))throw error
@@ -226,14 +235,14 @@ export async function encodeOffline(env,source,raw,opts,log){
    console.warn('共享纹理初始化失败，改用截图。',fallback)
   }
   if(report){
-   muxElementaryH264(h264,raw)
+   muxElementaryH264(h264,raw,opts)
    fs.unlinkSync(h264)
    report.performance.withLaunchAndMuxMs=Math.round(performance.now()-start)
    fs.writeFileSync(log,JSON.stringify(report,null,2)+'\n',{flag:'wx'})
    return report
   }
  }
- const profile=env.encoder?.codec?env.encoder:selectEncoder(encoder)
+ const profile=env.encoder?.codec?env.encoder:selectEncoder(encoder,{width:opts.width,height:opts.height,fps:opts.fps})
  if(profile.name==='cpu'&&encoder==='auto')console.warn('硬编不可用，改用 CPU',profile.failures)
  const result=await encodeScreenshot({...runtime,encoder:profile},source,raw,opts,log)
  return {...result,...(fallback?{fallback}:{})}
@@ -241,7 +250,7 @@ export async function encodeOffline(env,source,raw,opts,log){
 
 /** Export a half-open interval. Only publish an MP4 after full validation. */
 export async function exportHtml({html,url,output,start=0,end,audio,encoder='auto',workers=1,settleFrames=1,
- backend='auto',electron,sharedTextureBridge,sharedTextureScale=2,sharedTextureSettleFrames=0,sharedTextureAdapter,
+ width=defaultWidth,height=defaultHeight,fps=defaultFps,backend='auto',electron,sharedTextureBridge,sharedTextureScale=2,sharedTextureSettleFrames=0,sharedTextureAdapter,
  chrome,moduleRoot}){
  const began=performance.now()
  must(Number.isSafeInteger(start)&&Number.isSafeInteger(end)&&start>=0&&end>start,'无效帧区间')
@@ -257,9 +266,9 @@ export async function exportHtml({html,url,output,start=0,end,audio,encoder='aut
  requireBackend(resolveRuntime({...env,backend,encoder}))
  if(audio){
   const stream=probe(audio).streams.find(s=>s.codec_type==='audio')
-  must(stream&&Number(stream.duration)*60>=end-1,'音轨未覆盖导出区间')
+  must(stream&&Number(stream.duration)*fps>=end-1,'音轨未覆盖导出区间')
  }
- const opts={url,start,count:end-start,workers,settleFrames,backend,encoder,sharedTextureScale,sharedTextureSettleFrames,
+ const opts={url,start,count:end-start,workers,settleFrames,width,height,fps,backend,encoder,sharedTextureScale,sharedTextureSettleFrames,
   sharedTextureAdapter}
  const dir=path.dirname(path.resolve(output))
  fs.mkdirSync(dir,{recursive:true})

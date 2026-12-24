@@ -1,7 +1,7 @@
 'use strict'
 
 // Both renderers inject this self-contained function into the export page.
-async function preparePage({height,localFile,settle,mark}){
+async function preparePage({width,height,fps=60,localFile,settle,mark}){
   await window.exportReady
   const timeline=typeof window.renderFrame!=='function'&&typeof window.seekTo==='function'
   if(timeline){
@@ -55,7 +55,7 @@ async function preparePage({height,localFile,settle,mark}){
   }
   window.__htmlExportStep=async id=>{
     const start=performance.now()
-    await window.renderFrame(id,id/60)
+    await window.renderFrame(id,id/fps)
     const drawn=performance.now()
     for(let i=0;i<settle;i++)await new Promise(resolve=>requestAnimationFrame(resolve))
     await checkImages(id)

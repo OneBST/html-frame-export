@@ -1,6 +1,6 @@
 {
   "name": "html-frame-export",
-  "description": "Frame-accurate offline HTML rendering to 4K60 MP4 with optional audio and NVENC, Quick Sync or CPU encoding.",
+  "description": "Frame-accurate offline HTML rendering to configurable H.264 MP4 with optional audio and NVENC, Quick Sync or CPU encoding.",
   "scripts": { "test": "node --test test.mjs", "test:integration": "node verify-export.mjs" },
   "version": "0.4.0",
   "type": "module",

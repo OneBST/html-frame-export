@@ -16,7 +16,7 @@ const {performance}=require('node:perf_hooks')
 
 const opts=JSON.parse(process.env.HTML_EXPORT_OPTIONS||'{}')
 if(process.env.HTML_EXPORT_PROFILE)app.setPath('userData',process.env.HTML_EXPORT_PROFILE)
-const {html,url,raw,width=3840,height=2160,scale=2,start=0,count=1,settleFrames=1,rate=120}=opts
+const {html,url,raw,width=3840,height=2160,scale=2,start=0,count=1,settleFrames=1,rate=120,fps=60}=opts
 if((!html&&!url)||!raw||!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||
    !Number.isSafeInteger(scale)||!Number.isSafeInteger(start)||!Number.isSafeInteger(count)||
    count<1||scale<1||scale>4)throw Error('Invalid shared-texture options')
