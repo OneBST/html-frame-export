@@ -1,0 +1,21 @@
+{
+  "name": "html-frame-export",
+  "description": "Frame-accurate offline HTML rendering to 4K60 MP4 with optional audio and NVENC, Quick Sync or CPU encoding.",
+  "scripts": { "test": "node --test test.mjs" },
+  "version": "0.1.0",
+  "type": "module",
+  "exports": "./index.mjs",
+  "bin": {
+    "html-frame-export": "./cli.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "cli.mjs"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "peerDependencies": {
+    "puppeteer-core": ">=24"
+  }
+}

@@ -1,0 +1,8 @@
+*
+!.gitignore
+!README.md
+!package.json
+!index.mjs
+!cli.mjs
+!example.html
+!test.mjs

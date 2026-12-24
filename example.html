@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Frame counter</title>
+<style>
+body {margin:0;display:grid;place-items:center;height:100vh;background:#152238;color:#a5ffe4;font:160px monospace}
+</style>
+<output></output>
+<script>
+window.renderFrame = frame => {
+  document.querySelector('output').textContent = String(frame).padStart(6,'0')
+}
+</script>

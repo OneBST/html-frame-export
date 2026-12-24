@@ -1,0 +1,215 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import {createRequire} from 'node:module'
+import {pathToFileURL} from 'node:url'
+import {spawn,execFileSync} from 'node:child_process'
+import {once} from 'node:events'
+import {createHash} from 'node:crypto'
+
+const must=(ok,why)=>{if(!ok)throw Error(why)}
+const fps=60
+export const checkAudio=(a,s)=>must(a&&Number.isFinite(+a.duration)&&Math.abs(+a.duration-s)<=1/fps+.0001,'旁白与时间轴时长相差超过1帧，请先核对完整音轨、停顿和尾音')
+export const run=(tool,args,input)=>execFileSync(tool,args,{input,stdio:['pipe','pipe','pipe'],windowsHide:true,maxBuffer:96*1024*1024})
+export const probe=(file,count=false)=>JSON.parse(run('ffprobe',['-v','error',...(count?['-count_frames']:[]),
+ '-show_entries','stream=codec_type,codec_name,width,height,field_order,avg_frame_rate,r_frame_rate,pix_fmt,color_space,sample_rate,channels,start_time,duration,duration_ts,time_base,nb_frames,nb_read_frames:format=duration',
+ '-of','json','-i',Buffer.isBuffer(file)?'pipe:0':file],Buffer.isBuffer(file)?file:undefined))
+// At 48 kHz every 60p frame corresponds to exactly 800 samples.
+export function muxArgs(master,opts){
+ if(!master)return ['-map','0:v:0','-an']
+ return ['-i',master,'-map','0:v:0','-map','1:a:0',
+  '-af','aresample=48000,apad,atrim=start_sample='+opts.start*800+':end_sample='+(opts.start+opts.count)*800+',asetpts=PTS-STARTPTS',
+  '-c:a','aac','-b:a','320k','-ar','48000','-ac','2']
+}
+export function verifyStreams(info,count,hasAudio,sample=false){
+ const list=info.streams
+ const v=list.find(s=>s.codec_type==='video'),a=list.find(s=>s.codec_type==='audio')
+ must(list.filter(s=>s.codec_type==='video').length===1&&v.codec_name==='h264'&&v.width===3840&&v.height===2160,
+  '成片应为单路H.264，3840×2160')
+ must(v.field_order==='progressive'&&v.avg_frame_rate==='60/1'&&v.r_frame_rate==='60/1','成片未达到60帧逐行扫描')
+ must(+((sample?v.nb_read_frames:v.nb_frames)??v.nb_read_frames)===count,'成片总帧数与清单不同')
+ must(v.pix_fmt==='yuv420p','成片像素格式与兼容版预设不同')
+ must(list.filter(s=>s.codec_type==='audio').length===(hasAudio?1:0),'成片音轨数量不符')
+ if(hasAudio)must(a.codec_name==='aac'&&a.channels===2&&a.sample_rate==='48000','成片音轨应为48kHz双声道AAC')
+ if(!sample){
+  must(Math.abs(+v.duration*fps-count)<.01&&Math.abs(+v.start_time)<1/fps,'成片视频时长或起点不符')
+  if(hasAudio){checkAudio(a,count/fps);must(Math.abs(+a.start_time)<1/fps,'音频起点异常')}
+ }
+ return {video:v,audio:a||null}
+}
+export function finishVideo(raw,master,opts,out){
+ const tmp=path.join(out,'checking.mp4')
+ run('ffmpeg',['-nostdin','-v','error','-xerror','-n','-i',raw,...muxArgs(master,opts),'-c:v','copy','-movie_timescale','48000','-movflags','+faststart',tmp])
+ const streams=verifyStreams(probe(tmp),opts.count,!!master)
+ const pts=run('ffprobe',['-v','error','-select_streams','v:0','-show_entries','packet=pts','-of','csv=p=0',tmp]).toString().trim().split(/\s+/).filter(Boolean).map(Number).sort((a,b)=>a-b)
+ const [n,d]=streams.video.time_base.split('/').map(Number)
+ must(pts.length===opts.count&&pts.every((p,i)=>p*n*60===i*d),'视频时间戳不连续')
+ const checks=run('ffmpeg',['-nostdin','-v','error','-xerror','-i',tmp,'-map','0:v:0','-vf',
+  'blackframe=amount=100:threshold=19,metadata=mode=print:key=lavfi.blackframe.pblack:file=-',
+  '-fps_mode','passthrough','-progress','pipe:1','-f','null','-']).toString()
+ must(!checks.includes('lavfi.blackframe.pblack'),'检测到纯黑帧，请核对画面')
+ streams.decodedFrames=Number([...checks.matchAll(/^frame=(\d+)/gm)].at(-1)?.[1])
+ must(streams.decodedFrames===opts.count,'解码帧数不符')
+ if(master){
+  const samples=opts.count*800
+  must(+streams.audio.duration_ts===samples&&streams.audio.time_base==='1/48000'&&+streams.audio.start_time===0,'音频呈现时长错误')
+  const decoded=run('ffmpeg',['-nostdin','-v','error','-xerror','-i',tmp,'-map','0:a:0','-c:a','pcm_s16le','-f','framecrc','-'])
+  streams.decodedSamples=decoded.toString().split(/\r?\n/).filter(line=>line.startsWith('0,'))
+   .reduce((sum,line)=>sum+Number(line.split(',')[4])/4,0)
+  must(streams.decodedSamples===samples,'旁白解码采样数不符 '+streams.decodedSamples+' / '+samples)
+ }
+ return {tmp,streams}
+}
+
+const codecs={
+ nvenc:['h264_nvenc','-preset','p5','-rc','vbr','-cq','16','-b:v','0'],
+ qsv:['h264_qsv','-preset','medium','-global_quality','16'],
+ cpu:['libx264','-preset','veryfast','-crf','16']
+}
+function videoArgs(name){
+ const [codec,...quality]=codecs[name]
+ return ['-an','-vf','scale=out_color_matrix=bt709:out_range=tv,format='+(name==='cpu'?'yuv420p':'nv12')+',setsar=1,setfield=prog',
+  '-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709','-color_range','tv',
+  '-c:v',codec,...quality,'-g','120','-bf','0','-fps_mode','passthrough']
+}
+export function selectEncoder(request){
+ const failures=[]
+ for(const name of request==='auto'?Object.keys(codecs):[request]){
+  if(!Object.hasOwn(codecs,name))throw Error('编码器应为 auto、nvenc、qsv 或 cpu')
+  try{
+   execFileSync('ffmpeg',['-nostdin','-v','error','-xerror','-f','lavfi','-i','testsrc=size=3840x2160:rate=60',
+    '-frames:v','4',...videoArgs(name),'-f','null','-'],{timeout:30000,windowsHide:true,stdio:'pipe'})
+   return {name,codec:codecs[name][0],failures}
+  }catch(e){failures.push(name+' '+(e.stderr?.toString().trim()||e.message).slice(0,500))}
+ }
+ throw Error('4K60 编码实测失败\n'+failures.join('\n'))
+}
+
+async function setup(page,source,timing){
+ const errors=[]
+ page.on('pageerror',e=>errors.push(e.message))
+ page.on('requestfailed',r=>{
+  if(['script','stylesheet','font','image'].includes(r.resourceType()))errors.push('页面资源加载失败 '+r.resourceType())
+ })
+ await page.setViewport({width:1920,height:1080,deviceScaleFactor:2})
+ await page.setOfflineMode(true)
+ await page.goto(pathToFileURL(source).href,{waitUntil:'domcontentloaded',timeout:30000})
+ console.log('正在加载本地字体和图片')
+ await page.evaluate(async()=>{
+  await window.exportReady
+  await document.fonts.ready
+  await Promise.all([...document.images].filter(i=>i.src).map(i=>{i.loading='eager';return i.decode()}))
+  for(const v of document.querySelectorAll('video,audio')){v.pause();v.muted=true}
+  if(typeof window.renderFrame!=='function')throw Error('页面需提供 window.renderFrame(frame, seconds)')
+  window.seekExport=async n=>{
+   const start=performance.now()
+   await window.renderFrame(n,n/60)
+   const drawn=performance.now()
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))
+   return [drawn-start,performance.now()-drawn]
+  }
+ })
+ const session=await page.createCDPSession()
+ await session.send('Emulation.setDeviceMetricsOverride',{width:1920,height:1080,deviceScaleFactor:2,mobile:false})
+ return async n=>{
+  const [draw,paint]=await page.evaluate(n=>window.seekExport(n),n)
+  timing.render+=draw
+  timing.paintWait+=paint
+  const start=performance.now()
+  const {data}=await session.send('Page.captureScreenshot',{format:'png',fromSurface:true,clip:{x:0,y:0,width:1920,height:1080,scale:1}})
+  timing.screenshot+=performance.now()-start
+  if(errors.length)throw Error(errors[0])
+  const png=Buffer.from(data,'base64')
+  if(png.readUInt32BE(16)!==3840||png.readUInt32BE(20)!==2160)throw Error('截图尺寸错误 '+png.readUInt32BE(16)+'x'+png.readUInt32BE(20))
+  return png
+ }
+}
+
+// Each worker owns its page. Bound memory to one batch and commit in frame order.
+export async function encodeOffline(env,source,raw,opts,log){
+ const started=performance.now()
+ const timing={render:0,paintWait:0,screenshot:0,pipe:0}
+ let puppeteer
+ for(const base of [import.meta.url,env.moduleRoot,process.env.PUPPETEER_ROOT].filter(Boolean)){
+  try{puppeteer=createRequire(base===import.meta.url?base:path.resolve(base,'package.json'))('puppeteer-core');break}catch{}
+ }
+ must(puppeteer,'未找到 puppeteer-core，请检查模块目录或 PUPPETEER_ROOT')
+ const browsers=[]
+ const launch=()=>puppeteer.launch({executablePath:env.chrome,headless:true,protocolTimeout:45000,args:[
+  '--mute-audio','--disable-background-networking','--disable-extensions','--no-first-run',
+  '--disable-background-timer-throttling','--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding','--force-color-profile=srgb']})
+ let child,done,error
+ try{
+  const pages=[]
+  for(let i=0;i<Math.min(opts.workers,opts.count);i++){
+   const browser=await launch()
+   browsers.push(browser)
+   pages.push(await setup(await browser.newPage(),source,timing))
+  }
+  const args=['-nostdin','-hide_banner','-loglevel','warning','-xerror','-n','-f','image2pipe','-framerate','60',
+   '-c:v','png','-i','pipe:0',...videoArgs(env.encoder.name),'-video_track_timescale','60000',raw]
+  fs.writeFileSync(log,JSON.stringify(args.slice(0,-1))+'\n',{flag:'wx'})
+  child=spawn('ffmpeg',args,{windowsHide:true,stdio:['pipe','ignore','pipe']})
+  child.stderr.on('data',b=>fs.appendFileSync(log,b))
+  child.stdin.on('error',e=>{error=e})
+  done=once(child,'close').then(([code])=>{if(code!==0)error=Error('编码失败，请查看 '+log)},e=>{error=e})
+  let last,repeats=0
+  const ready=performance.now()
+  for(let i=0;i<opts.count;i+=pages.length){
+   const batch=await Promise.all(pages.slice(0,opts.count-i).map((get,k)=>get(opts.start+i+k)))
+   for(const png of batch){
+    if(error)throw error
+    const hash=createHash('sha256').update(png).digest('hex')
+    if(hash===last)repeats++
+    last=hash
+    const sent=performance.now()
+    await new Promise((ok,fail)=>child.stdin.write(png,e=>e?fail(e):ok()))
+    timing.pipe+=performance.now()-sent
+   }
+   if(i%120===0)console.log(env.encoder.codec,i+batch.length,'/',opts.count)
+  }
+  child.stdin.end()
+  await done
+  if(error)throw error
+  const elapsed=performance.now()-ready
+  const meanMs=Object.fromEntries(Object.entries(timing).map(([k,v])=>[k,+(v/opts.count).toFixed(2)]))
+  return {args,identicalAdjacentScreenshots:repeats,performance:{
+   startupMs:Math.round(ready-started),captureMs:Math.round(elapsed),fps:+(1000*opts.count/elapsed).toFixed(2),meanMs
+  }}
+ }finally{
+  if(child&&child.exitCode===null)child.kill()
+  await done
+  await Promise.all(browsers.map(b=>b.close()))
+ }
+}
+
+
+/** Export a half-open interval. Only publish an MP4 after full validation. */
+export async function exportHtml({html,output,start=0,end,audio,encoder='auto',workers=1,
+ chrome=process.env.CHROME_PATH,moduleRoot}){
+ must(Number.isSafeInteger(start)&&Number.isSafeInteger(end)&&start>=0&&end>start,'无效帧区间')
+ must(Number.isInteger(workers)&&workers>=1&&workers<=4,'workers 取值 1 到 4')
+ must(chrome,'请提供 CHROME_PATH')
+ must(fs.statSync(html).isFile(),'缺少 HTML')
+ must(output.endsWith('.mp4')&&!fs.existsSync(output),'输出应为新的 .mp4 文件')
+ if(audio){
+  const stream=probe(audio).streams.find(s=>s.codec_type==='audio')
+  must(stream&&Number(stream.duration)*60>=end-1,'音轨未覆盖导出区间')
+ }
+ const env={chrome,moduleRoot,encoder:selectEncoder(encoder)}
+ const opts={start,count:end-start,workers}
+ const dir=path.dirname(path.resolve(output))
+ fs.mkdirSync(dir,{recursive:true})
+ const job=fs.mkdtempSync(path.join(dir,'.html-export-'))
+ const raw=path.join(job,'rendering.mp4'),log=path.join(job,'render.log')
+ try{
+  const capture=await encodeOffline(env,path.resolve(html),raw,opts,log)
+  const {tmp,streams}=finishVideo(raw,audio&&path.resolve(audio),opts,job)
+  fs.copyFileSync(tmp,output,fs.constants.COPYFILE_EXCL)
+  for(const file of [tmp,raw,log])fs.unlinkSync(file)
+  fs.rmdirSync(job)
+  return {encoder:env.encoder.codec,repeated:capture.identicalAdjacentScreenshots,performance:capture.performance,streams}
+ }catch(e){
+  console.error('检查临时目录',job)
+  throw e
+ }
+}
