@@ -19,6 +19,8 @@ export async function exportSharedTexture({html,url,raw,start,count,width=3840,h
   must(bridge,'shared-texture backend needs an external native bridge')
   must((url&&/^https?:\/\//i.test(url))||(html&&fs.statSync(html).isFile()),'HTML file or URL does not exist')
   must(fs.statSync(bridge).isFile(),'shared-texture bridge does not exist')
+  must(['auto','nvenc','qsv','cpu'].includes(encoder),
+    'encoder must be auto, nvenc, qsv or cpu')
   const profile=fs.mkdtempSync(path.join(os.tmpdir(),'html-frame-export-'))
   const options={html:html&&path.resolve(html),url,raw:path.resolve(raw),bridge:path.resolve(bridge),
     start,count,width,height,scale,settleFrames,rate,encoder}

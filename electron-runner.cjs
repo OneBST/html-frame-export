@@ -20,7 +20,7 @@ const {html,url,raw,width=3840,height=2160,scale=2,start=0,count=1,settleFrames=
 if((!html&&!url)||!raw||!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||
    !Number.isSafeInteger(scale)||!Number.isSafeInteger(start)||!Number.isSafeInteger(count)||
    count<1||scale<1||scale>4)throw Error('Invalid shared-texture options')
-let bridge,acquire,fastBridge,content
+let bridge,acquire,fastBridge,content,selectedEncoder
 function loadBridge(){
   const loaded=require(path.resolve(opts.bridge))
   bridge=typeof loaded.create==='function'?loaded.create(opts):(loaded.default||loaded)
@@ -30,6 +30,10 @@ function loadBridge(){
   acquire=fastBridge?bridge.acquireFast:bridge.acquire
   if(typeof acquire!=='function')throw Error('Shared texture bridge lacks acquire() or acquireFast()')
   if(!fastBridge&&start+count>0x1000000)throw Error('Frame range exceeds 24-bit marker capacity')
+  try{
+    const reported=typeof bridge.getEncoder==='function'?bridge.getEncoder():bridge.encoder
+    if(typeof reported==='string'&&reported)selectedEncoder=reported
+  }catch{}
 }
 
 const dir=path.dirname(path.resolve(raw))
@@ -93,7 +97,7 @@ async function complete(){
     const elapsed=now()-firstTime
     const meanMs=Object.fromEntries(Object.entries(sums)
       .map(([key,total])=>[key,+(total/Math.max(1,accepted)).toFixed(3)]))
-    emit({backend:'shared-texture',encoder:bridge.encoder||opts.encoder||'external',device:bridge.device,frames:accepted,packets,
+    emit({backend:'shared-texture',encoder:selectedEncoder||bridge.encoder||opts.encoder||'external',device:bridge.device,frames:accepted,packets,
       events,misses,renderFps:accepted*1000/Math.max(1,elapsed),
       performance:{captureMs:Math.round(elapsed),fps:+(accepted*1000/Math.max(1,elapsed)).toFixed(2),meanMs},
       scale,verifiedMarkers:fastBridge?null:accepted})

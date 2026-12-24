@@ -1,4 +1,9 @@
+# This repository contains only the small, reviewable runtime and test sources.
+# Ignore everything else so browser profiles, media, logs, native bridges and
+# machine-specific files cannot be staged accidentally.
 *
+
+# Core package sources
 !.gitignore
 !README.md
 !package.json
@@ -12,3 +17,20 @@
 !runtime.mjs
 !page.cjs
 !verify-export.mjs
+
+# Explicit runtime and generated-output patterns for clarity. These remain
+# ignored even if the allow-list is expanded later.
+.html-export-*/
+node_modules/
+coverage/
+dist/
+*.mp4
+*.h264
+*.log
+*.tmp
+*.part
+*.crdownload
+.env
+.env.*
+*.node
+*.exe
