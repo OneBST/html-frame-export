@@ -151,7 +151,7 @@ app.whenReady().then(async()=>{
     const u=new URL(details.url)
     const local=u.origin==='http://127.0.0.1:8767'&&details.method==='GET'&&
       !/\/(proxy|media|video|stream|audio)(\/|\?|$)/i.test(u.pathname)
-    const allow=local||u.protocol==='data:'||(u.protocol==='file:'&&!url)
+    const allow=local||u.protocol==='data:'||u.protocol==='blob:'||(u.protocol==='file:'&&!url)
     callback({cancel:!allow})
   })
   win=new BrowserWindow({show:false,frame:false,useContentSize:true,enableLargerThanScreen:true,
