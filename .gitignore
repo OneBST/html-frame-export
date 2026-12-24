@@ -10,3 +10,5 @@
 !test.mjs
 !avc.mjs
 !runtime.mjs
+!page.cjs
+!verify-export.mjs

@@ -1,7 +1,7 @@
 {
   "name": "html-frame-export",
   "description": "Frame-accurate offline HTML rendering to 4K60 MP4 with optional audio and NVENC, Quick Sync or CPU encoding.",
-  "scripts": { "test": "node --test test.mjs" },
+  "scripts": { "test": "node --test test.mjs", "test:integration": "node verify-export.mjs" },
   "version": "0.4.0",
   "type": "module",
   "exports": "./index.mjs",
@@ -11,6 +11,7 @@
   "files": [
     "index.mjs",
     "runtime.mjs",
+    "page.cjs",
     "avc.mjs",
     "example.html",
     "electron-runner.cjs",

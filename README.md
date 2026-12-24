@@ -76,7 +76,7 @@ node cli.mjs input.html cpu.mp4 --end 600 --backend screenshot --encoder cpu
 - `--backend auto` 优先选已配置的共享纹理。缺少桥或启动失败时，若具备截图组件则改用截图。开始写入原始视频后出错会保留现场。显式指定后端时不跨后端回退。
 - `--encoder auto` 在截图路径依次实测 NVENC、QSV、CPU。试编码使用与正式导出一致的 PNG 输入管道。QSV 先试硬件上传，失败后再试普通上传。显式 `qsv`、`nvenc` 不自动换 CPU。`cpu` 使用截图路径的 libx264。
 - 截图默认 `--workers 1 --settleFrames 1`。可尝试 1–4 个独立浏览器和 0–2 次刷新等待。每个实例都有前台页面，避免后台标签页暂停绘制。多实例会增加内存和 GPU 占用。
-- 共享纹理默认 `--sharedTextureScale 2 --sharedTextureSettleFrames 0`。缩放值 1–4，对 1920×1080 页面建议用 2。独立渲染窗口末尾有额外的 8 个 CSS 像素用于帧号校验，页面应按固定设计尺寸布局。输出不含校验条。
+- 共享纹理默认 `--sharedTextureScale 2 --sharedTextureSettleFrames 0`。缩放值 1–4，对 1920×1080 页面建议用 2。使用帧号校验时，页面放在同源的独立画框中，校验条位于画框外，不计入页面高度，也不进入成片。如果页面禁止嵌入或依赖顶层窗口，请选截图模式。
 - `performance.fps` 为取帧编码速度，`totalFps` 含启动、封装和验收。共享纹理的 `verifiedMarkers` 为匹配帧数，`misses` 为跳过的未匹配绘制事件。截图路径的 `repeated` 统计连续相同 PNG，静止画面可能正常重复。
 - 验收检查分辨率、帧率、连续 PTS、帧数、全黑帧、完整解码和音频采样数。纯黑画面会触发失败。失败目录可能含本机信息和素材，请勿上传。
 
@@ -84,7 +84,7 @@ node cli.mjs input.html cpu.mp4 --end 600 --backend screenshot --encoder cpu
 
 如果页面已经提供 `window.seekTo(seconds, resume, force, step)`，可以省略 `renderFrame`。导出器会在 `siteReady` 成功后自动建立适配器，并以 `seekTo(seconds, false, false, true)` 推进每一帧。带有 `#screen` 和 `#stage` 的时间线页面还会自动切换到静帧布局、暂停 CSS 动画和隐藏编辑控件。
 
-使用 `--url` 时，位置参数的输入写成 `-`。Electron worker 强制直连代理模式，并只允许时间线本地服务、data: 和 blob: 资源，避免导出过程中被外部网络请求拖慢或改变画面。
+使用 `--url` 时，位置参数的输入写成 `-`。Electron 支持指定端口的本机回环地址（127.0.0.1、localhost 或 [::1]），按输入地址的协议、主机和端口匹配本地服务，并允许 data: 和 blob: 资源。页面需使用可信的本地内容。导出器在每帧绘制后检查可见图片，无法解码时会中止。背景图、画布内部素材和自定义异步资源需由页面自行检查。
 
 在页面加载时定义 `window.renderFrame(frame, seconds)`，按绝对帧号绘制，异步绘制和视频定位应在 Promise 完成前结束。可用 `window.exportReady` 提供初始化 Promise。固定随机数、暂停墙钟动画、准备本地字体和素材。见 [计数器](example.html)。
 
@@ -117,3 +117,5 @@ Electron 主进程加载本地 CommonJS 或 Node-API 模块，可直接导出桥
 ## 开发检查
 
 `node --test test.mjs` 不需要显卡。硬件验证请分别在目标机器运行 `--doctor`，再用含转场和实际素材的短片复查。
+
+从源码目录运行 `npm run test:integration`，或用 `node verify-export.mjs --avc` 追加 B 帧、倒序跳转和末帧检查（需要 libx264 和 WebCodecs）。测试使用临时目录和随机本机端口，对已配置的后端分别导出短片，再从解码画面中独立读回帧号和贴底色条。两种后端都可用时还会模拟桥启动异常。缺图、黑帧和中途失败的测试预期会产生错误提示，最后查看 PASS 和退出码。测试不使用外部素材。
