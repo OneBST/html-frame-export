@@ -1,7 +1,5 @@
 # HTML Frame Export
 
-Render local HTML to 4K60 MP4, frame by frame, with optional audio and NVIDIA NVENC, Intel Quick Sync or CPU encoding.
-
 按指定帧号离线绘制本地 HTML，输出 3840×2160、60 fps、H.264、BT.709 MP4。页面负责时间线，导出器负责浏览器、编码、可选音轨和验证。
 
 ## 运行条件
