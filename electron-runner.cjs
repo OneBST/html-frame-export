@@ -16,10 +16,12 @@ const {performance}=require('node:perf_hooks')
 
 const opts=JSON.parse(process.env.HTML_EXPORT_OPTIONS||'{}')
 if(process.env.HTML_EXPORT_PROFILE)app.setPath('userData',process.env.HTML_EXPORT_PROFILE)
-const {html,url,raw,width=3840,height=2160,scale=2,start=0,count=1,settleFrames=1,rate=120,fps=60}=opts
-if((!html&&!url)||!raw||!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||
+const {html,url,raw,width=3840,height=2160,scale=2,start=0,count=1,settleFrames=1,rate,fps=60}=opts
+if((!html&&!url)||!raw||!Number.isSafeInteger(width)||width<2||width%2||!Number.isSafeInteger(height)||height<2||height%2||
    !Number.isSafeInteger(scale)||!Number.isSafeInteger(start)||!Number.isSafeInteger(count)||
-   count<1||scale<1||scale>4)throw Error('Invalid shared-texture options')
+   !Number.isSafeInteger(fps)||fps<1||fps>1000||count<1||scale<1||scale>4)
+  throw Error('Invalid shared-texture options')
+const paintRate=Number.isSafeInteger(rate)&&rate>0?rate:Math.max(60,Math.min(240,fps*2))
 let bridge,acquire,fastBridge,content,selectedEncoder
 function loadBridge(){
   const loaded=require(path.resolve(opts.bridge))
@@ -210,7 +212,7 @@ app.whenReady().then(async()=>{
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
   win.webContents.on('render-process-gone',(_event,details)=>finish(1,Error('Renderer '+details.reason)))
   win.webContents.on('paint',onPaint)
-  win.webContents.setFrameRate(rate)
+  win.webContents.setFrameRate(paintRate)
   win.webContents.startPainting()
   const target=url||pathToFileURL(path.resolve(html)).href
   stage('loading page')
@@ -253,7 +255,7 @@ app.whenReady().then(async()=>{
   }
   stage('page loaded')
   stage('installing frame adapter')
-  const config={height:height/scale,localFile:!url,settle:settleFrames,mark:!fastBridge}
+  const config={height:height/scale,fps,localFile:!url,settle:settleFrames,mark:!fastBridge}
   await content.executeJavaScript('('+preparePage.toString()+')('+JSON.stringify(config)+')')
   stage('frame adapter ready')
   fd=fs.openSync(raw,'wx')

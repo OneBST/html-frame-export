@@ -11,20 +11,23 @@ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'html export checks-'))
 const file=name=>path.join(dir,name)
 const encoder=process.env.TEST_ENCODER||'auto'
 const rt=resolveRuntime({encoder})
+const width=Number(process.env.TEST_WIDTH||3840)
+const height=Number(process.env.TEST_HEIGHT||2160)
+const fps=Number(process.env.TEST_FPS||60)
 const sources=[]
 const page=`<!DOCTYPE html><meta charset="utf-8"><style>
 body{margin:0;background:#365}canvas{display:block;width:100vw;height:100vh}
 footer{position:fixed;inset:auto 0 0;height:6px;background:white}
-</style><canvas width="1920" height="1080"></canvas><footer></footer>
+</style><canvas width="${width}" height="${height}"></canvas><footer></footer>
 <script>
 const ctx=document.querySelector('canvas').getContext('2d')
 window.renderFrame=async n=>{
  await Promise.resolve()
  ctx.fillStyle='#354555'
- ctx.fillRect(0,0,1920,1080)
+ ctx.fillRect(0,0,${width},${height})
  for(let i=0;i<16;i++){
   ctx.fillStyle=(n>>i)&1?'white':'black'
-  ctx.fillRect(i*120,0,120,100)
+  ctx.fillRect(i*${width/16},0,${width/16},100)
  }
 }
 </script>`
@@ -37,7 +40,7 @@ delete window.renderFrame
 window.seekTo=async(seconds,resume,force,step)=>{
  if(resume||force||!step||!window.siteReady)throw Error('seekTo arguments or readiness')
  window.t=seconds
- await paint(Math.round(60*seconds))
+  await paint(Math.round(${fps}*seconds))
 }
 window.exportReady=icon.decode().then(()=>{setTimeout(()=>{window.siteReady=true},20)})
 </script>`
@@ -46,26 +49,26 @@ const server=http.createServer((req,res)=>{
  res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','X-Frame-Options':'SAMEORIGIN'})
  res.end(req.url==='/broken'?page+'<img style="position:fixed;top:0;left:0" src="/not-found.png">':timeline+'<img hidden src="/not-found.png">')
 })
-function verifyPixels(output,expected){
+function verifyPixels(output,expected,settings){
  // Independent of the internal frame number strip, which is cropped before encoding.
- const pixels=run('ffmpeg',['-v','error','-i',output,'-an','-vf','scale=16:2160:flags=area,format=gray','-f','rawvideo','pipe:1'])
- const stride=16*2160
+ const pixels=run('ffmpeg',['-v','error','-i',output,'-an','-vf','scale=16:'+settings.height+':flags=area,format=gray','-f','rawvideo','pipe:1'])
+ const stride=16*settings.height
  assert.equal(pixels.length,stride*expected.length)
  expected.forEach((frame,i)=>{
   let observed=0
   for(let bit=0;bit<16;bit++)if(pixels[i*stride+60*16+bit]>128)observed|=1<<bit
   assert.equal(observed,frame,'wrong frame at output position '+i)
-  assert.ok(pixels[i*stride+2157*16+12]>230,'clipped footer at frame '+frame)
+  assert.ok(pixels[i*stride+(settings.height-3)*16+12]>230,'clipped footer at frame '+frame)
  })
 }
 async function verify(name,opts,expected=Array.from({length:12},(_,i)=>251+i)){
  const output=file(name+'.mp4')
- const settings={encoder,html:file('test file.html'),start:251,end:251+expected.length,...opts,output}
+ const settings={encoder,html:file('test file.html'),start:251,end:251+expected.length,width,height,fps,...opts,output}
  const report=await exportHtml(settings)
  assert.equal(report.streams.decodedFrames,expected.length)
  if(opts.backend&&opts.backend!=='auto')assert.equal(report.backend,opts.backend)
  if(report.verifiedMarkers!=null)assert.equal(report.verifiedMarkers,expected.length)
- verifyPixels(output,expected)
+ verifyPixels(output,expected,settings)
  await assert.rejects(exportHtml(settings),/输出应为新的/)
  console.log('PASS',name,report.backend,report.encoder,expected.length+' frames')
  return report
@@ -89,11 +92,11 @@ async function testAvc(){
   if(!reader)throw Error('No AVC WebCodecs decoder')
   window.renderFrame=async i=>{
    await reader.draw(ids[i]/60)
-   ctx.drawImage(reader.canvas,0,0,1920,1080)
+   ctx.drawImage(reader.canvas,0,0,width,height)
   }
  })
  </script>`)
- await verify('AVC-random-access',{html,start:0,end:ids.length,backend:sources[0]},ids)
+ await verify('AVC-random-access',{html,start:0,end:ids.length,backend:sources[0],fps:60},ids)
 }
 try{
  if(rt.shared)sources.push('shared-texture')

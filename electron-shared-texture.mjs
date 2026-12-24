@@ -14,7 +14,7 @@ const must=(ok,why)=>{if(!ok)throw Error(why)}
  * intentionally outside this package because it is GPU/vendor/driver specific.
  */
 export async function exportSharedTexture({html,url,raw,start,count,width=3840,height=2160,scale=2,
-  settleFrames=1,rate=120,fps=60,electron,bridge,encoder='auto',adapter}){
+  settleFrames=1,rate,fps=60,electron,bridge,encoder='auto',adapter}){
   must(electron,'shared-texture backend needs an Electron executable')
   must(bridge,'shared-texture backend needs an external native bridge')
   must((url&&/^https?:\/\//i.test(url))||(html&&fs.statSync(html).isFile()),'HTML file or URL does not exist')

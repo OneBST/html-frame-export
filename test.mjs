@@ -89,4 +89,11 @@ test('output dimensions, frame rate and audio sampling are configurable',()=>{
  assert.match(audioArgs[audioArgs.indexOf('-af')+1],/start_sample=24000:end_sample=72000/)
  assert.equal(videoArgs('cpu',{fps:30})[videoArgs('cpu',{fps:30}).indexOf('-g')+1],'60')
  assert.equal(pipeArgs({name:'cpu',upload:false},{fps:24})[pipeArgs({name:'cpu',upload:false},{fps:24}).indexOf('-framerate')+1],'24')
+ assert.equal(pipeArgs({name:'cpu',upload:false},{fps:120})[pipeArgs({name:'cpu',upload:false},{fps:120}).indexOf('-video_track_timescale')+1],'120000')
+ assert.match(pipeArgs({name:'qsv',upload:true,qsvDevice:'d3d11va'}).join(' '),/child_device_type=d3d11va/)
+})
+
+test('rejects invalid output dimensions and frame rates before runtime lookup',async()=>{
+ for(const options of [{width:1279},{height:0},{fps:0},{fps:1001},{fps:1.5}])
+  await assert.rejects(exportHtml({...options,end:1}),/width|height|fps/)
 })

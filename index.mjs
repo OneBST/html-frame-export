@@ -12,6 +12,12 @@ export {avcSource} from './avc.mjs'
 
 const must=(ok,why)=>{if(!ok)throw Error(why)}
 const defaultWidth=3840,defaultHeight=2160,defaultFps=60
+const videoTimescale=fps=>Math.max(60000,fps*1000)
+const validateOutput=(width,height,fps)=>{
+ must(Number.isSafeInteger(width)&&width>0&&width%2===0,'width must be a positive even integer')
+ must(Number.isSafeInteger(height)&&height>0&&height%2===0,'height must be a positive even integer')
+ must(Number.isSafeInteger(fps)&&fps>0&&fps<=1000,'fps must be an integer from 1 to 1000')
+}
 export const checkAudio=(a,s,fps=defaultFps)=>must(a&&Number.isFinite(+a.duration)&&Math.abs(+a.duration-s)<=1/fps+.0001,'audio duration differs by more than one frame')
 export const run=(tool,args,input)=>execFileSync(['ffmpeg','ffprobe'].includes(tool)?mediaTool(tool):tool,args,{input,stdio:['pipe','pipe','pipe'],windowsHide:true,maxBuffer:96*1024*1024})
 export const probe=(file,count=false)=>JSON.parse(run('ffprobe',['-v','error',...(count?['-count_frames']:[]),
@@ -28,6 +34,7 @@ export function muxArgs(master,opts){
 }
 export function verifyStreams(info,count,hasAudio,sample=false,options={}){
  const width=options.width??defaultWidth,height=options.height??defaultHeight,fps=options.fps??defaultFps
+ validateOutput(width,height,fps)
  const list=info.streams
  const v=list.find(s=>s.codec_type==='video'),a=list.find(s=>s.codec_type==='audio')
  must(list.filter(s=>s.codec_type==='video').length===1&&v.codec_name==='h264'&&v.width===width&&v.height===height,
@@ -69,10 +76,10 @@ export function finishVideo(raw,master,opts,out){
 
 export function muxElementaryH264(raw,out,opts={}){
  const fps=opts.fps??defaultFps
- const frameTicks=1200000/fps
+ const timescale=videoTimescale(fps),frameTicks=timescale/fps
  run('ffmpeg',['-nostdin','-v','error','-xerror','-n','-framerate',String(fps),'-f','h264','-i',raw,
-  '-c:v','copy','-bsf:v','setts=pts=N*'+frameTicks+':dts=N*'+frameTicks+':duration='+frameTicks+':time_base=1/1200000',
-  '-video_track_timescale','1200000','-movflags','+faststart',out])
+  '-c:v','copy','-bsf:v','setts=pts=N*'+frameTicks+':dts=N*'+frameTicks+':duration='+frameTicks+':time_base=1/'+timescale,
+  '-video_track_timescale',String(timescale),'-movflags','+faststart',out])
  return out
 }
 
@@ -93,28 +100,31 @@ export function videoArgs(name,options={}){
 // Use the same pipe for the probe and export, with backpressure in Node.
 export function pipeArgs(encoder,options={}){
  const fps=options.fps??defaultFps
- const hardware=encoder.name==='qsv'&&encoder.upload?['-init_hw_device','qsv=hw','-filter_hw_device','hw']:[]
+ const qsvDevice=options.qsvDevice||encoder.qsvDevice
+ const deviceSpec=qsvDevice?'qsv=hw,child_device_type='+qsvDevice:'qsv=hw'
+ const hardware=encoder.name==='qsv'&&encoder.upload?['-init_hw_device',deviceSpec,'-filter_hw_device','hw']:[]
  return ['-nostdin','-hide_banner','-loglevel','error','-xerror',...hardware,'-n','-f','image2pipe',
-  '-framerate',String(fps),'-c:v','png','-i','pipe:0',...videoArgs(encoder.name,{...options,fps}),'-video_track_timescale','60000']
+  '-framerate',String(fps),'-c:v','png','-i','pipe:0',...videoArgs(encoder.name,{...options,fps}),'-video_track_timescale',String(videoTimescale(fps))]
 }
 export function selectEncoder(request='auto',options={}){
  if(request!=='auto'&&!Object.hasOwn(codecs,request))throw Error('编码器应为 auto、nvenc、qsv 或 cpu')
  const width=options.width??defaultWidth,height=options.height??defaultHeight,fps=options.fps??defaultFps
  const ffmpeg=mediaTool('ffmpeg')
+ validateOutput(width,height,fps)
  const probeFrame=execFileSync(ffmpeg,['-nostdin','-v','error','-f','lavfi','-i','color=c=gray:s='+width+'x'+height+':r='+fps,
   '-frames:v','1','-pix_fmt','rgb24','-c:v','png','-threads:v','2','-compression_level','1','-f','image2pipe','pipe:1'],
   {timeout:30000,windowsHide:true,stdio:'pipe',maxBuffer:4*1024*1024})
  const input=Buffer.concat(Array(4).fill(probeFrame))
  const failures=[]
  for(const name of request==='auto'?Object.keys(codecs):[request]){
-  const variants=name==='qsv'?[true,false]:[false]
-  for(const upload of variants)try{
-   execFileSync(ffmpeg,[...pipeArgs({name,upload},{width,height,fps}),'-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'],
+  const variants=name==='qsv'?(process.platform==='win32'?[{upload:true,qsvDevice:'d3d11va'},{upload:true},{upload:false}]:[{upload:true},{upload:false}]):[{upload:false}]
+  for(const variant of variants)try{
+   execFileSync(ffmpeg,[...pipeArgs({name,...variant},{width,height,fps}),'-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'],
     {input,timeout:30000,windowsHide:true,stdio:'pipe'})
-   return {name,codec:codecs[name].codec,upload,failures}
-  }catch(e){failures.push(name+(upload?' hwupload':'')+' '+(e.stderr?.toString().trim()||e.message).slice(0,500))}
+   return {name,codec:codecs[name].codec,...variant,failures}
+  }catch(e){failures.push(name+(variant.upload?' hwupload':'')+(variant.qsvDevice?' '+variant.qsvDevice:'')+' '+(e.stderr?.toString().trim()||e.message).slice(0,500))}
  }
- throw Error('4K60 编码实测失败\n'+failures.join('\n'))
+ throw Error('编码实测失败\n'+failures.join('\n'))
 }
 
 async function setup(page,source,timing,opts){
@@ -176,7 +186,7 @@ async function encodeScreenshot(env,source,raw,opts,log){
    browsers.push(browser)
    pages.push(await setup(await browser.newPage(),source,timing,opts))
   }
-  const args=[...pipeArgs(env.encoder,{width:opts.width,height:opts.height,fps:opts.fps}),raw]
+  const args=[...pipeArgs(env.encoder,{...env.encoder,width:opts.width,height:opts.height,fps:opts.fps}),raw]
   fs.writeFileSync(log,JSON.stringify(args.slice(0,-1))+'\n',{flag:'wx'})
   child=spawn(mediaTool('ffmpeg'),args,{windowsHide:true,stdio:['pipe','ignore','pipe']})
   child.stderr.on('data',b=>fs.appendFileSync(log,b))
@@ -253,8 +263,10 @@ export async function exportHtml({html,url,output,start=0,end,audio,encoder='aut
  width=defaultWidth,height=defaultHeight,fps=defaultFps,backend='auto',electron,sharedTextureBridge,sharedTextureScale=2,sharedTextureSettleFrames=0,sharedTextureAdapter,
  chrome,moduleRoot}){
  const began=performance.now()
+ validateOutput(width,height,fps)
  must(Number.isSafeInteger(start)&&Number.isSafeInteger(end)&&start>=0&&end>start,'无效帧区间')
  must(Number.isInteger(workers)&&workers>=1&&workers<=4,'workers 取值 1 到 4')
+ must(typeof output==='string'&&output.trim().length>0,'missing output path')
  must((url&&/^https?:\/\//i.test(url))||(html&&fs.existsSync(html)&&fs.statSync(html).isFile()),'缺少 HTML 或 URL')
  must(output.endsWith('.mp4')&&!fs.existsSync(output),'输出应为新的 .mp4 文件')
  must(Number.isInteger(settleFrames)&&settleFrames>=0&&settleFrames<=2,'settleFrames must be 0, 1 or 2')
