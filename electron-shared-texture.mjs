@@ -26,7 +26,8 @@ export async function exportSharedTexture({html,url,raw,start,count,width=3840,h
     start,count,width,height,scale,settleFrames,rate,fps,encoder,adapter}
   const env={...process.env,HTML_EXPORT_OPTIONS:JSON.stringify(options),HTML_EXPORT_PROFILE:profile}
   delete env.ELECTRON_RUN_AS_NODE
-  const child=spawn(electron,[path.join(here,'electron-runner.cjs')],{
+  const sandboxArgs=env.HTML_EXPORT_NO_SANDBOX==='1'?['--no-sandbox']:[]
+  const child=spawn(electron,[...sandboxArgs,path.join(here,'electron-runner.cjs')],{
     cwd:here,env,windowsHide:true,stdio:['ignore','pipe','pipe']
   })
   const stdout=[];const stderr=[]

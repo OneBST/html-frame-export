@@ -13,6 +13,8 @@
 
 原生桥不随 npm 包发布。它需要实现下文的桥接口，并匹配 Electron ABI、Node-API 版本和目标 GPU。
 
+本项目不依赖 HyperFrames CLI、`sharp` 或 GSAP。`puppeteer-core` 只在截图后端使用，并且是可选 peer dependency。只使用正常工作的共享纹理后端时可以不安装它。
+
 ## 外部文件布局
 
 Windows 可以采用下面的目录布局，盘符和目录名可以自行调整。
@@ -55,6 +57,8 @@ node cli.mjs --doctor --backend shared-texture --encoder qsv
 $env:CHROME_PATH = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 node cli.mjs --doctor --backend screenshot --encoder auto
 ```
+
+如果 Windows 沙箱策略阻止 Chrome 读取安装目录，可以临时设置 `HTML_EXPORT_NO_SANDBOX=1` 再运行自检。这个开关会降低浏览器隔离强度，只适合可信的本地 HTML 和受控机器。
 
 ## 导出
 

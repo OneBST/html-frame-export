@@ -169,10 +169,12 @@ async function encodeScreenshot(env,source,raw,opts,log){
  const timing={render:0,paintWait:0,screenshot:0,pipe:0}
  const puppeteer=createRequire(import.meta.url)(env.puppeteer)
  const browsers=[]
+ const sandboxArgs=process.env.HTML_EXPORT_NO_SANDBOX==='1'?['--no-sandbox']:[]
  const gpuArgs=process.platform==='win32'
   ?['--enable-gpu-rasterization','--enable-zero-copy','--use-angle=d3d11','--disable-gpu-vsync']
   :['--enable-gpu-rasterization','--enable-zero-copy']
  const launch=()=>puppeteer.launch({executablePath:env.chrome,headless:true,protocolTimeout:45000,args:[
+   ...sandboxArgs,
   '--mute-audio','--disable-background-networking','--disable-extensions','--no-first-run',
    '--disable-background-timer-throttling','--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding',
    ...gpuArgs,'--force-color-profile=srgb']})
