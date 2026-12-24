@@ -34,3 +34,7 @@ dist/
 .env.*
 *.node
 *.exe
+*.tgz
+.npm/
+.cache/
+npm-debug.log*
