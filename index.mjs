@@ -101,15 +101,36 @@ async function setup(page,source,timing,opts){
   if(['script','stylesheet','font','image'].includes(r.resourceType()))errors.push('页面资源加载失败 '+r.resourceType())
  })
  await page.setViewport({width:1920,height:1080,deviceScaleFactor:2})
- await page.setOfflineMode(true)
- await page.goto(pathToFileURL(source).href,{waitUntil:'domcontentloaded',timeout:30000})
+ await page.setOfflineMode(!opts.url)
+ await page.goto(opts.url||pathToFileURL(source).href,{waitUntil:'domcontentloaded',timeout:30000})
  console.log('正在加载本地字体和图片')
-  await page.evaluate(async settleFrames=>{
+  await page.evaluate(async (settleFrames,timelineWidth,timelineHeight)=>{
   await window.exportReady
   await document.fonts.ready
-  await Promise.all([...document.images].filter(i=>i.src).map(i=>{i.loading='eager';return i.decode()}))
+  for(const image of document.images)if(image.src)image.loading='eager'
   for(const v of document.querySelectorAll('video,audio')){v.pause();v.muted=true}
-  if(typeof window.renderFrame!=='function')throw Error('页面需提供 window.renderFrame(frame, seconds)')
+  if(typeof window.renderFrame!=='function'&&typeof window.seekTo==='function'){
+   const imageRoot=document.querySelector('#stage')||document.body
+   const stageImages=[...imageRoot.querySelectorAll('img')].filter(image=>image.src&&!image.closest('.bannerCat'))
+   if(document.querySelector('#screen')&&document.querySelector('#stage')){
+    const screen=document.querySelector('#screen');screen.classList.add('wide','idle')
+    if('muted' in window)window.muted=true
+    const style=document.createElement('style');style.textContent='#screen.wide{position:fixed!important;left:0!important;top:0!important;height:'+timelineHeight+'px!important;width:100vw!important;border:none!important;border-radius:0!important;box-shadow:none!important}#stage{border-radius:0!important}#strip,#dock,#steps,#bufferNote,.tools{display:none!important}html,body{overflow:hidden!important}*,*::before,*::after{transition:none!important}';document.head.appendChild(style)
+   }
+   const exportAnimations=document.getAnimations();for(const animation of exportAnimations)animation.pause()
+   window.renderFrame=async(frame,seconds)=>{
+    if('siteReady' in window&&!window.siteReady)throw Error('Page siteReady is false')
+    window.seekTo(seconds,false,false,true)
+    if(window.playing||window.stalled)throw Error('Page is still playing or stalled')
+    if(typeof window.t==='number'&&Math.abs(window.t-seconds)>1e-6)throw Error('Page time did not reach '+seconds)
+    const animationTime=(typeof window.active?.start==='number'?seconds-window.active.start:seconds)*1000
+    for(const animation of exportAnimations)animation.currentTime=animationTime
+    await Promise.all(stageImages.filter(image=>!image.complete).map(image=>image.decode().catch(()=>{})))
+    const broken=stageImages.find(image=>image.complete&&image.naturalWidth===0&&image.getClientRects().length)
+    if(broken)throw Error('Visible image failed to decode at '+seconds)
+   }
+  }
+  if(typeof window.renderFrame!=='function')throw Error('HTML must define window.renderFrame(frame, seconds) or window.seekTo(seconds)')
   window.seekExport=async n=>{
    const start=performance.now()
    await window.renderFrame(n,n/60)
@@ -117,7 +138,7 @@ async function setup(page,source,timing,opts){
     for(let i=0;i<settleFrames;i++)await new Promise(resolve=>requestAnimationFrame(resolve))
    return [drawn-start,performance.now()-drawn]
   }
-  },opts.settleFrames)
+  },opts.settleFrames,1920,1080)
  const session=await page.createCDPSession()
  await session.send('Emulation.setDeviceMetricsOverride',{width:1920,height:1080,deviceScaleFactor:2,mobile:false})
  return async n=>{
@@ -203,13 +224,13 @@ export async function encodeOffline(env,source,raw,opts,log){
 
 
 /** Export a half-open interval. Only publish an MP4 after full validation. */
-export async function exportHtml({html,output,start=0,end,audio,encoder='auto',workers=1,settleFrames=1,
+export async function exportHtml({html,url,output,start=0,end,audio,encoder='auto',workers=1,settleFrames=1,
  backend='auto',electron=process.env.HTML_EXPORT_ELECTRON,
  sharedTextureBridge=process.env.HTML_EXPORT_SHARED_TEXTURE_BRIDGE,sharedTextureScale=3,sharedTextureSettleFrames=0,
  chrome=process.env.CHROME_PATH,moduleRoot}){
  must(Number.isSafeInteger(start)&&Number.isSafeInteger(end)&&start>=0&&end>start,'无效帧区间')
  must(Number.isInteger(workers)&&workers>=1&&workers<=4,'workers 取值 1 到 4')
- must(fs.statSync(html).isFile(),'缺少 HTML')
+ must((url&&/^https?:\/\//i.test(url))||(html&&fs.existsSync(html)&&fs.statSync(html).isFile()),'缺少 HTML 或 URL')
  must(output.endsWith('.mp4')&&!fs.existsSync(output),'输出应为新的 .mp4 文件')
  must(Number.isInteger(settleFrames)&&settleFrames>=0&&settleFrames<=2,'settleFrames must be 0, 1 or 2')
  must(Number.isInteger(sharedTextureScale)&&sharedTextureScale>=1&&sharedTextureScale<=4,'sharedTextureScale must be 1..4')
@@ -230,9 +251,9 @@ export async function exportHtml({html,output,start=0,end,audio,encoder='auto',w
  const raw=path.join(job,useShared?'rendering.h264':'rendering.mp4'),log=path.join(job,'render.log')
  try{
   const capture=useShared
-   ?await exportSharedTexture({html:path.resolve(html),raw,start,count:opts.count,
+   ?await exportSharedTexture({html:html&&path.resolve(html),url,raw,start,count:opts.count,
       settleFrames:sharedTextureSettleFrames,encoder,electron,bridge:sharedTextureBridge,scale:sharedTextureScale})
-   :await encodeOffline(env,path.resolve(html),raw,opts,log)
+   :await encodeOffline(env,html&&path.resolve(html),raw,{...opts,url},log)
   const source=useShared?muxElementaryH264(raw,path.join(job,'rendering.mp4')):raw
   const {tmp,streams}=finishVideo(source,audio&&path.resolve(audio),opts,job)
   fs.copyFileSync(tmp,output,fs.constants.COPYFILE_EXCL)

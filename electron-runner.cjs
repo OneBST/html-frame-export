@@ -15,8 +15,8 @@ const {performance}=require('node:perf_hooks')
 
 const opts=JSON.parse(process.env.HTML_EXPORT_OPTIONS||'{}')
 if(process.env.HTML_EXPORT_PROFILE)app.setPath('userData',process.env.HTML_EXPORT_PROFILE)
-const {html,raw,width=3840,height=2160,scale=2,start=0,count=1,settleFrames=1,rate=120}=opts
-if(!html||!raw||!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||
+const {html,url,raw,width=3840,height=2160,scale=2,start=0,count=1,settleFrames=1,rate=120}=opts
+if((!html&&!url)||!raw||!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||
    !Number.isSafeInteger(scale)||!Number.isSafeInteger(start)||!Number.isSafeInteger(count)||
    count<1||scale<1||scale>4)throw Error('Invalid shared-texture options')
 const bridgePath=path.resolve(opts.bridge||'')
@@ -37,6 +37,18 @@ let firstTime=0,lastTime=0,deadline=0
 const timings=[]
 const now=()=>performance.now()
 function emit(value){process.stdout.write(JSON.stringify(value)+'\n')}
+function describe(error){
+  if(error instanceof Error)return error.stack||`${error.name}: ${error.message}`
+  if(error&&typeof error==='object'){
+    try{
+      const names=Object.getOwnPropertyNames(error)
+      const fields=Object.fromEntries(names.map(name=>[name,error[name]]))
+      return JSON.stringify({type:error.constructor?.name||'Object',...fields},(key,value)=>typeof value==='bigint'?String(value):value,2)
+    }catch{}
+  }
+  return String(error)
+}
+const stage=label=>process.stderr.write(`[html-frame-export] ${label}\n`)
 function writePacket(value){
   if(!value?.packet)return
   if(value.packetIndex!==packets)throw Error('Non-contiguous bridge packet')
@@ -48,7 +60,7 @@ function finish(code,error){
   if(done)return
   done=true
   clearInterval(timer)
-  if(code){try{bridge.abort()}catch{};process.stderr.write(String(error?.stack||error)+'\n')}
+  if(code){try{bridge.abort()}catch{};process.stderr.write(describe(error)+'\n')}
   if(fd!==undefined){try{fs.closeSync(fd)}catch{};fd=undefined}
   if(win&&!win.isDestroyed()){try{win.webContents.stopPainting()}catch{};try{win.destroy()}catch{}}
   app.exit(code)
@@ -130,14 +142,18 @@ app.commandLine.appendSwitch('mute-audio')
 app.commandLine.appendSwitch('disable-background-timer-throttling')
 app.commandLine.appendSwitch('disable-renderer-backgrounding')
 app.commandLine.appendSwitch('force-color-profile','srgb')
-app.commandLine.appendSwitch('enable-gpu-rasterization')
-app.commandLine.appendSwitch('enable-zero-copy')
-app.commandLine.appendSwitch('disable-gpu-vsync')
-if(process.platform==='win32')app.commandLine.appendSwitch('use-angle','d3d11')
 app.whenReady().then(async()=>{
+  stage('electron ready')
   const ses=session.fromPartition('html-frame-export-'+process.pid)
   await ses.setProxy({mode:'direct'})
   ses.setPermissionRequestHandler((_wc,_permission,callback)=>callback(false))
+  ses.webRequest.onBeforeRequest((details,callback)=>{
+    const u=new URL(details.url)
+    const local=u.origin==='http://127.0.0.1:8767'&&details.method==='GET'&&
+      !/\/(proxy|media|video|stream|audio)(\/|\?|$)/i.test(u.pathname)
+    const allow=local||u.protocol==='data:'||(u.protocol==='file:'&&!url)
+    callback({cancel:!allow})
+  })
   win=new BrowserWindow({show:false,frame:false,useContentSize:true,enableLargerThanScreen:true,
     width:width/scale,height:height/scale+8,
     webPreferences:{session:ses,offscreen:{useSharedTexture:true,deviceScaleFactor:scale},
@@ -147,13 +163,49 @@ app.whenReady().then(async()=>{
   win.webContents.on('paint',onPaint)
   win.webContents.setFrameRate(rate)
   win.webContents.startPainting()
-  await win.loadURL(pathToFileURL(path.resolve(html)).href)
-  await win.webContents.executeJavaScript(`(async (settleFrames,drawMarker)=>{
+  stage('loading '+(url||html))
+  await win.loadURL(url||pathToFileURL(path.resolve(html)).href)
+  stage('page loaded')
+  stage('installing frame adapter')
+  await win.webContents.executeJavaScript(`(async (settleFrames,drawMarker,timelineWidth,timelineHeight)=>{try{
     await window.exportReady
     await document.fonts.ready
-    await Promise.all([...document.images].filter(image=>image.src).map(image=>{image.loading='eager';return image.decode()}))
+    for(const image of document.images)if(image.src)image.loading='eager'
     for(const media of document.querySelectorAll('video,audio')){media.pause();media.muted=true}
-    if(typeof window.renderFrame!=='function')throw Error('HTML must define window.renderFrame(frame,seconds)')
+    const needsSeekAdapter=typeof window.renderFrame!=='function'&&typeof window.seekTo==='function'
+    if(needsSeekAdapter){
+      const until=performance.now()+30000
+      while('siteReady' in window&&!window.siteReady){
+        if(performance.now()>until)throw Error('Page siteReady timeout')
+        await new Promise(resolve=>setTimeout(resolve,50))
+      }
+      window.renderFrame=async(_frame,seconds)=>{
+        if('siteReady' in window&&!window.siteReady)throw Error('Page siteReady is false')
+        window.seekTo(seconds,false,false,true)
+        if(window.playing||window.stalled)throw Error('Page is still playing or stalled')
+        if(typeof window.t==='number'&&Math.abs(window.t-seconds)>1e-6)
+          throw Error('Page time did not reach '+seconds)
+        const animationTime=(typeof window.active?.start==='number'?seconds-window.active.start:seconds)*1000
+        for(const animation of exportAnimations)animation.currentTime=animationTime
+        await Promise.all(stageImages.filter(image=>!image.complete).map(image=>image.decode().catch(()=>{})))
+        const broken=stageImages.find(image=>image.complete&&image.naturalWidth===0&&image.getClientRects().length)
+        if(broken){const r=broken.getBoundingClientRect();throw Error('Visible image failed to decode at '+seconds+' id='+broken.id+' src='+String(broken.currentSrc||broken.src).slice(0,240)+' rect='+[r.x,r.y,r.width,r.height].join(',')+' parent='+broken.parentElement?.id+' class='+broken.parentElement?.className+' outer='+broken.parentElement?.outerHTML?.slice(0,300))}
+      }
+    }
+    if(typeof window.renderFrame!=='function')throw Error('HTML must define window.renderFrame(frame,seconds) or window.seekTo(seconds)')
+    const imageRoot=document.querySelector('#stage')||document.body
+    const stageImages=[...imageRoot.querySelectorAll('img')].filter(image=>image.src&&!image.closest('.bannerCat'))
+    let exportAnimations=[]
+    if(needsSeekAdapter&&document.querySelector('#screen')&&document.querySelector('#stage')){
+      const screen=document.querySelector('#screen')
+      screen.classList.add('wide','idle')
+      if('muted' in window)window.muted=true
+      const style=document.createElement('style')
+      style.textContent='#screen.wide{position:fixed!important;left:0!important;top:0!important;height:'+timelineHeight+'px!important;width:100vw!important;border:none!important;border-radius:0!important;box-shadow:none!important}#stage{border-radius:0!important}#strip,#dock,#steps,#bufferNote,.tools{display:none!important}html,body{overflow:hidden!important}*,*::before,*::after{transition:none!important}'
+      document.head.appendChild(style)
+      exportAnimations=document.getAnimations()
+      for(const animation of exportAnimations)animation.pause()
+    }
     const mark=drawMarker?document.createElement('canvas'):null
     if(mark){
       mark.width=256*devicePixelRatio;mark.height=8*devicePixelRatio
@@ -171,7 +223,12 @@ app.whenReady().then(async()=>{
       return id
     }
     return true
-  })(${JSON.stringify(settleFrames)},${JSON.stringify(!fastBridge)})`)
+    }catch(error){
+      const detail=error?.stack||error?.message||(()=>{try{return JSON.stringify(error)}catch{return String(error)}})()
+      throw Error('Page adapter setup failed: '+detail)
+    }
+  })(${JSON.stringify(settleFrames)},${JSON.stringify(!fastBridge)},${JSON.stringify(width/scale)},${JSON.stringify(height/scale)})`)
+  stage('frame adapter ready')
   fd=fs.openSync(raw,'w')
   firstTime=now()
   next()

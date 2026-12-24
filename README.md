@@ -22,6 +22,8 @@ window.renderFrame = async (frame, seconds) => {
 }
 ```
 
+如果页面已经提供 `window.seekTo(seconds, resume, force, step)`，可以省略 `renderFrame`。导出器会在 `siteReady` 成功后自动建立适配器，并以 `seekTo(seconds, false, false, true)` 推进每一帧。带有 `#screen` 和 `#stage` 的时间线页面还会自动切换到静帧布局、暂停 CSS 动画和隐藏编辑控件。
+
 导出器会暂停页面内的音视频元素。页面应使用固定的帧号和时间推进，避免依赖墙钟、显示器刷新、不可控随机数、直播流和未缓存的网络资源。
 
 ## 命令
@@ -31,7 +33,12 @@ node cli.mjs input.html output.mp4 --start 0 --end 1800 --encoder auto
 node cli.mjs input.html chapter.mp4 --start 0 --end 1800 --audio master.wav --workers 1
 node cli.mjs input.html fast.mp4 --start 0 --end 1800 --backend shared-texture `
   --electron "<deployment Electron>" --bridge "<deployment native bridge>" --encoder nvenc
+node cli.mjs - timeline-chapter.mp4 --url "http://127.0.0.1:8767/?still=1&mute=1&air=off" `
+  --start 0 --end 1800 --backend shared-texture `
+  --electron "<deployment Electron>" --bridge "<deployment native bridge>" --encoder nvenc
 ```
+
+使用 `--url` 时，位置参数的输入写成 `-`。Electron worker 强制直连代理模式，并只允许时间线本地服务、`data:` 和本地文件资源，避免导出过程中被外部网络请求拖慢或改变画面。
 
 `--settleFrames 1` 是默认值。页面绘制完成后等待一个合成帧即可提交截图。确定性页面可以用 `--settleFrames 0`，需要额外异步绘制时可以用 2。
 
