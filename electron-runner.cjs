@@ -26,17 +26,18 @@ const bridge=typeof loadedBridge.create==='function'
   :(loadedBridge.default||loadedBridge)
 for(const name of ['submit','drain','abort'])
   if(typeof bridge[name]!=='function')throw Error('Shared texture bridge lacks '+name+'()')
-const acquire=typeof bridge.acquireFast==='function'?bridge.acquireFast:bridge.acquire
-const fastBridge=typeof bridge.acquireFast==='function'
+const fastBridge=typeof bridge.acquire!=='function'&&typeof bridge.acquireFast==='function'
+const acquire=fastBridge?bridge.acquireFast:bridge.acquire
 if(typeof acquire!=='function')throw Error('Shared texture bridge lacks acquire() or acquireFast()')
+if(!fastBridge&&start+count>0x1000000)throw Error('Frame range exceeds 24-bit marker capacity')
 
 const dir=path.dirname(path.resolve(raw))
 if(!fs.existsSync(dir))fs.mkdirSync(dir,{recursive:true})
 let fd,win,done=false,pending=null,accepted=0,packets=0,events=0,misses=0,lastPaint=null
 let firstTime=0,lastTime=0,deadline=0
-const timings=[]
+const sums={holdMs:0,gapMs:0,copyMs:0,encodeMs:0}
 const now=()=>performance.now()
-function emit(value){process.stdout.write(JSON.stringify(value)+'\n')}
+function emit(value){process.stdout.write(JSON.stringify(value)+'\n',()=>finish(0))}
 function describe(error){
   if(error instanceof Error)return error.stack||`${error.name}: ${error.message}`
   if(error&&typeof error==='object'){
@@ -53,7 +54,11 @@ function writePacket(value){
   if(!value?.packet)return
   if(value.packetIndex!==packets)throw Error('Non-contiguous bridge packet')
   const data=Buffer.isBuffer(value.packet)?value.packet:Buffer.from(value.packet)
-  fs.writeSync(fd,data)
+  for(let offset=0;offset<data.length;){
+    const wrote=fs.writeSync(fd,data,offset,data.length-offset)
+    if(!wrote)throw Error('Short write to H.264 stream')
+    offset+=wrote
+  }
   ++packets
 }
 function finish(code,error){
@@ -83,13 +88,12 @@ async function complete(){
     }
     fs.fsyncSync(fd)
     const elapsed=now()-firstTime
-    const meanMs=Object.fromEntries(['holdMs','gapMs','copyMs','encodeMs']
-      .map(key=>[key,+((timings.reduce((sum,row)=>sum+Number(row[key]||0),0)/Math.max(1,timings.length)).toFixed(3))]))
-    emit({backend:'shared-texture',encoder:opts.encoder||'external',frames:accepted,packets,
+    const meanMs=Object.fromEntries(Object.entries(sums)
+      .map(([key,total])=>[key,+(total/Math.max(1,accepted)).toFixed(3)]))
+    emit({backend:'shared-texture',encoder:bridge.encoder||opts.encoder||'external',device:bridge.device,frames:accepted,packets,
       events,misses,renderFps:accepted*1000/Math.max(1,elapsed),
       performance:{captureMs:Math.round(elapsed),fps:+(accepted*1000/Math.max(1,elapsed)).toFixed(2),meanMs},
-      timings})
-    finish(0)
+      scale,verifiedMarkers:fastBridge?null:accepted})
   }catch(e){finish(1,e)}
 }
 
@@ -99,7 +103,10 @@ function next(){
   const id=start+accepted
   pending={id,at:now()};deadline=now()+12000
   win.webContents.executeJavaScript('window.__htmlExportStep('+id+','+(id/60)+','+settleFrames+')')
-    .then(result=>{if(result!==id)throw Error('Invalid frame acknowledgement')})
+    .then(result=>{
+      if(result!==id)throw Error('Invalid frame acknowledgement')
+      if(fastBridge&&pending?.id===id){pending.ready=true;win.webContents.invalidate()}
+    })
     .catch(e=>finish(1,e))
 }
 
@@ -108,7 +115,7 @@ function onPaint(event){
   if(!texture)return
   const entered=now();let released=false
   try{
-    if(done||pending===null)return
+    if(done||pending===null||(fastBridge&&!pending.ready))return
     const info=texture.textureInfo
     const handle=info?.handle?.ntHandle
     if(!handle||handle.length!==8||info.widgetType!=='frame'||info.pixelFormat!=='bgra')
@@ -126,9 +133,10 @@ function onPaint(event){
     const encoded=bridge.submit()
     writePacket(encoded)
     const at=now()
-    timings.push({id,observed,paint:info.metadata?.frameCount??null,
-      holdMs:+(at-entered).toFixed(3),gapMs:lastTime?+(at-lastTime).toFixed(3):0,
-      copyMs:result?.copyMs??null,encodeMs:encoded?.encodeMs??null})
+    sums.holdMs+=at-entered
+    sums.gapMs+=lastTime?at-lastTime:0
+    sums.copyMs+=Number(result?.copyMs||0)
+    sums.encodeMs+=Number(encoded?.encodeMs||0)
     lastTime=at
     ++accepted
     pending=null
@@ -142,6 +150,13 @@ app.commandLine.appendSwitch('mute-audio')
 app.commandLine.appendSwitch('disable-background-timer-throttling')
 app.commandLine.appendSwitch('disable-renderer-backgrounding')
 app.commandLine.appendSwitch('force-color-profile','srgb')
+app.commandLine.appendSwitch('enable-gpu-rasterization')
+app.commandLine.appendSwitch('enable-zero-copy')
+app.commandLine.appendSwitch('disable-gpu-vsync')
+// Keep the hidden window independent of the desktop DPI. The OSR scale
+// below controls pixel density, including the verification strip.
+if(process.platform==='win32')app.commandLine.appendSwitch('force-device-scale-factor','1')
+if(process.platform==='win32')app.commandLine.appendSwitch('use-angle','d3d11')
 app.whenReady().then(async()=>{
   stage('electron ready')
   const ses=session.fromPartition('html-frame-export-'+process.pid)
@@ -149,7 +164,7 @@ app.whenReady().then(async()=>{
   ses.setPermissionRequestHandler((_wc,_permission,callback)=>callback(false))
   ses.webRequest.onBeforeRequest((details,callback)=>{
     const u=new URL(details.url)
-    const local=u.origin==='http://127.0.0.1:8767'&&details.method==='GET'&&
+    const local=!!url&&u.origin==='http://127.0.0.1:8767'&&details.method==='GET'&&
       !/\/(proxy|media|video|stream|audio)(\/|\?|$)/i.test(u.pathname)
     const allow=local||u.protocol==='data:'||u.protocol==='blob:'||(u.protocol==='file:'&&!url)
     callback({cancel:!allow})
@@ -159,6 +174,7 @@ app.whenReady().then(async()=>{
     webPreferences:{session:ses,offscreen:{useSharedTexture:true,deviceScaleFactor:scale},
       backgroundThrottling:false,contextIsolation:true,nodeIntegration:false,sandbox:true}})
   win.webContents.setAudioMuted(true)
+  win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
   win.webContents.on('render-process-gone',(_event,details)=>finish(1,Error('Renderer '+details.reason)))
   win.webContents.on('paint',onPaint)
   win.webContents.setFrameRate(rate)
@@ -167,7 +183,7 @@ app.whenReady().then(async()=>{
   await win.loadURL(url||pathToFileURL(path.resolve(html)).href)
   stage('page loaded')
   stage('installing frame adapter')
-  await win.webContents.executeJavaScript(`(async (settleFrames,drawMarker,timelineWidth,timelineHeight)=>{try{
+  await win.webContents.executeJavaScript(`(async (settleFrames,drawMarker,timelineWidth,timelineHeight,isUrl)=>{try{
     await window.exportReady
     await document.fonts.ready
     for(const image of document.images)if(image.src)image.loading='eager'
@@ -181,7 +197,7 @@ app.whenReady().then(async()=>{
       }
       window.renderFrame=async(_frame,seconds)=>{
         if('siteReady' in window&&!window.siteReady)throw Error('Page siteReady is false')
-        window.seekTo(seconds,false,false,true)
+        await window.seekTo(seconds,false,false,true)
         if(window.playing||window.stalled)throw Error('Page is still playing or stalled')
         if(typeof window.t==='number'&&Math.abs(window.t-seconds)>1e-6)
           throw Error('Page time did not reach '+seconds)
@@ -193,6 +209,7 @@ app.whenReady().then(async()=>{
       }
     }
     if(typeof window.renderFrame!=='function')throw Error('HTML must define window.renderFrame(frame,seconds) or window.seekTo(seconds)')
+    if(!needsSeekAdapter&&!isUrl)await Promise.all([...document.images].filter(image=>image.src).map(image=>image.decode()))
     const imageRoot=document.querySelector('#stage')||document.body
     const stageImages=[...imageRoot.querySelectorAll('img')].filter(image=>image.src&&!image.closest('.bannerCat'))
     let exportAnimations=[]
@@ -215,11 +232,11 @@ app.whenReady().then(async()=>{
     const ctx=mark?.getContext('2d',{alpha:false})
     window.__htmlExportStep=async(id,seconds,settle)=>{
       await window.renderFrame(id,seconds)
+      for(let i=0;i<settle;i++)await new Promise(resolve=>requestAnimationFrame(resolve))
       if(drawMarker){
         const code=0xa5000000|id,cell=8*devicePixelRatio
         for(let bit=0;bit<32;bit++){ctx.fillStyle=(code>>>bit)&1?'#fff':'#000';ctx.fillRect(cell*bit,0,cell,8*devicePixelRatio)}
       }
-      for(let i=0;i<settle;i++)await new Promise(resolve=>requestAnimationFrame(resolve))
       return id
     }
     return true
@@ -227,9 +244,9 @@ app.whenReady().then(async()=>{
       const detail=error?.stack||error?.message||(()=>{try{return JSON.stringify(error)}catch{return String(error)}})()
       throw Error('Page adapter setup failed: '+detail)
     }
-  })(${JSON.stringify(settleFrames)},${JSON.stringify(!fastBridge)},${JSON.stringify(width/scale)},${JSON.stringify(height/scale)})`)
+  })(${JSON.stringify(settleFrames)},${JSON.stringify(!fastBridge)},${JSON.stringify(width/scale)},${JSON.stringify(height/scale)},${JSON.stringify(!!url)})`)
   stage('frame adapter ready')
-  fd=fs.openSync(raw,'w')
+  fd=fs.openSync(raw,'wx')
   firstTime=now()
   next()
 }).catch(e=>finish(1,e))

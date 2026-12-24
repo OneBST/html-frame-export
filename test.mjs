@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {exportHtml,selectEncoder,verifyStreams,muxArgs,videoArgs} from './index.mjs'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import {exportHtml,selectEncoder,verifyStreams,muxArgs,videoArgs,pipeArgs,resolveRuntime} from './index.mjs'
+import {mediaTool,requireBackend} from './runtime.mjs'
 
 const video={codec_type:'video',codec_name:'h264',width:3840,height:2160,
  field_order:'progressive',avg_frame_rate:'60/1',r_frame_rate:'60/1',
@@ -24,9 +28,13 @@ test('audio selection is sample accurate',()=>{
  assert.ok(muxArgs(null,{}).includes('-an'))
 })
 
-test('qsv uses a bounded hardware upload queue and settleFrames is configurable',()=>{
+test('QSV bounds async depth without passing decoder options to the encoder',()=>{
  assert.match(videoArgs('qsv',{upload:true}).join(' '),/hwupload/)
- assert.match(videoArgs('qsv',{upload:true}).join(' '),/extra_hw_frames/)
+ for(const upload of [true,false]){
+  const args=videoArgs('qsv',{upload})
+  assert.ok(!args.includes('-extra_hw_frames'))
+  assert.equal(args[args.indexOf('-async_depth')+1],'4')
+ }
  assert.doesNotMatch(videoArgs('qsv',{upload:false}).join(' '),/hwupload/)
 })
 test('fail invalid requests before launching the browser',async()=>{
@@ -34,4 +42,41 @@ test('fail invalid requests before launching the browser',async()=>{
   await assert.rejects(exportHtml(options),/帧区间|workers/)
  }
  assert.throws(()=>selectEncoder('unknown'),/编码器/)
+})
+
+test('probe and capture share a version-safe PNG pipe',()=>{
+ for(const name of ['qsv','cpu','nvenc']){
+  const args=pipeArgs({name,upload:true})
+  assert.equal(args[args.indexOf('-i')+1],'pipe:0')
+  assert.equal(args.includes('-filter_hw_device'),name==='qsv')
+  assert.ok(!args.includes('-thread_queue_size'))
+  assert.ok(!args.includes('-extra_hw_frames'))
+ }
+})
+
+test('only configured files and exact names directly on PATH qualify',t=>{
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'export paths-'))
+ const sub=path.join(tmp,'sub')
+ fs.mkdirSync(sub)
+ const exe=name=>process.platform==='win32'?name+'.exe':name
+ const electron=path.join(tmp,exe('electron'))
+ const bridge=path.join(sub,'html-frame-export-qsv.cjs')
+ const ffmpeg=path.join(sub,exe('ffmpeg'))
+ const files=[electron,bridge,ffmpeg,path.join(tmp,'bridge.cjs')]
+ t.after(()=>{for(const file of files)fs.unlinkSync(file);fs.rmdirSync(sub);fs.rmdirSync(tmp)})
+ for(const file of files)fs.writeFileSync(file,'',{mode:0o700})
+ const env={PATH:tmp}
+ assert.equal(resolveRuntime({},env).selected,'screenshot')
+ assert.throws(()=>mediaTool('ffmpeg',env),/HTML_EXPORT_FFMPEG_BIN/)
+ assert.equal(mediaTool('ffmpeg',{...env,HTML_EXPORT_FFMPEG_BIN:sub}),ffmpeg)
+ assert.equal(resolveRuntime({sharedTextureBridge:bridge},env).selected,'shared-texture')
+ env.PATH+=path.delimiter+sub
+ assert.equal(resolveRuntime({encoder:'qsv'},env).bridge,bridge)
+ assert.equal(resolveRuntime({encoder:'nvenc'},env).bridge,null)
+ assert.equal(resolveRuntime({encoder:'cpu'},env).selected,'screenshot')
+ assert.equal(resolveRuntime({backend:'screenshot'},env).selected,'screenshot')
+ const stale=path.join(tmp,'missing')
+ assert.equal(resolveRuntime({electron:stale},env).selected,'screenshot')
+ assert.throws(()=>requireBackend(resolveRuntime({backend:'shared-texture',electron:stale},env)),/--electron/)
+ assert.throws(()=>resolveRuntime({backend:'typo'},env),/backend/)
 })

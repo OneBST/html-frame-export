@@ -1,97 +1,119 @@
-﻿# html-frame-export
+# html-frame-export
 
-通用的 HTML 固定帧离线导出器。它接收一个本地 HTML、一个半开帧区间 `[start, end)`，输出 3840×2160、60 fps、H.264 MP4，可选加入外部 48 kHz 双声道 AAC 音轨。
+按帧导出本地 HTML，生成 3840×2160、60 fps、逐行 H.264 MP4。可选外部音轨。适用于能按帧号绘制的 DOM、SVG、Canvas 和本地录屏合成页面。
 
-包本身不包含 Chromium、FFmpeg、编码器、驱动或项目素材。浏览器和 FFmpeg 由调用方提供，依赖通过 `puppeteer-core` peer dependency 查找。仓库不应提交 `node_modules`、浏览器、视频、日志、临时目录或本机路径。
+## 先选运行方式
 
-## 运行条件
+两条路径都要 Node.js 20+、FFmpeg 和 FFprobe。仓库只带 JS 调度代码和计数器示例。浏览器、原生桥、驱动和媒体工具均单独安装。
 
-- Node.js 20 或更高版本
-- 外部 `puppeteer-core`
-- `CHROME_PATH` 指向 Chrome 或 Chromium
-- `ffmpeg` 和 `ffprobe` 在 PATH 中
-- `h264_qsv`、`h264_nvenc` 或 `libx264` 至少有一个可用
+| 方式 | 需要的外部组件 | 适合的情况 |
+| --- | --- | --- |
+| `shared-texture` | Windows x64、支持共享纹理的 Electron、匹配的 D3D11 编码桥和显卡驱动 | Intel QSV 或 NVIDIA NVENC。直接在 GPU 上转换纹理，避免整帧 PNG 回读。 |
+| `screenshot` | Chrome、Edge 或 Chromium，另需 `puppeteer-core` 24+ 和 FFmpeg 的 PNG 解码器、H.264 编码器 | 没有原生桥、跨平台使用或需要 CPU 编码。 |
 
-## 页面接口
+**初次使用**可以从截图路径开始。在项目中运行 `npm install --no-save puppeteer-core` 或用 `PUPPETEER_ROOT` 指向已有依赖。选择与本机 Node 版本匹配的 puppeteer-core。若已部署原生桥，只走共享纹理时可省略这一步。
 
-页面在 `DOMContentLoaded` 前或 `window.exportReady` 中准备素材，并提供：
+使用 [FFmpeg](https://ffmpeg.org/download.html) 的完整构建。使用 [Electron 官方发行版](https://github.com/electron/electron/releases) 时解压整个运行目录，保留 DLL 和资源文件。Intel 需可用的 oneVPL 硬件实现，NVIDIA 需可用的 NVENC 驱动。**原生桥由部署方另外提供**，需要实现下文的接口。只安装 Electron、显卡驱动或带 QSV 的 FFmpeg 都不能替代这座桥。
 
-```js
-window.renderFrame = async (frame, seconds) => {
-  // 将所有状态推进到 frame，并完成画布、DOM、SVG 或 WebGL 绘制
-}
+## 位置和检测
+
+Windows 可把工具放在同一外部目录，以下仅为建议布局。可以换盘符和目录名。
+
+```text
+C:\OtherSoftware\
+  ffmpeg\bin\
+    ffmpeg.exe
+    ffprobe.exe
+  html-frame-export-runtime\
+    electron\electron.exe
+    intel\html-frame-export-qsv.cjs
+    intel\intel-vpl.node
+    nvidia\html-frame-export-nvenc.cjs
 ```
+
+每台机器只需所选硬件的桥和它依赖的文件。将**实际包含文件的目录**加入 PATH。检测顺序是显式参数、环境变量、PATH 中的精确文件名。不会递归查目录、枚举磁盘或猜测安装路径。若手动路径无效，请修正或清除覆盖值。只使用可信的 HTML、可执行程序及原生桥。
+
+| 组件 | PATH 中识别的名称 | 手动指定 |
+| --- | --- | --- |
+| FFmpeg、FFprobe | `ffmpeg`、`ffprobe` | `--ffmpeg-bin` 或 `HTML_EXPORT_FFMPEG_BIN` 指向包含两者的目录 |
+| Electron | `electron` | `--electron` 或 `HTML_EXPORT_ELECTRON` 指向实际可执行文件 |
+| Intel / NVIDIA / 通用桥 | `html-frame-export-qsv`、`html-frame-export-nvenc`、`html-frame-export-bridge` 加 `.cjs` 或 `.node` | `--bridge` 或 `HTML_EXPORT_SHARED_TEXTURE_BRIDGE` 指向入口文件，允许自定义文件名 |
+| Chrome 系浏览器 | `chrome`、`msedge`、`chromium`、`google-chrome`、`chromium-browser` | `--chrome` 或 `CHROME_PATH` 指向实际可执行文件 |
+| puppeteer-core | 通过 Node 模块解析 | `PUPPETEER_ROOT` 指向含 `node_modules` 的项目根目录 |
+
+Windows 可执行文件按 `.exe` 查找。多个同名桥按 PATH 目录顺序选择。多显卡机器建议直接指定 `--bridge` 和 `--encoder`。若未检测到组件，按表设置路径，再运行自检。以下 PowerShell 配置只影响当前终端。
+
+```powershell
+$tools = 'C:\OtherSoftware'
+$runtime = Join-Path $tools 'html-frame-export-runtime'
+$env:HTML_EXPORT_FFMPEG_BIN = Join-Path $tools 'ffmpeg\bin'
+$env:HTML_EXPORT_ELECTRON = Join-Path $runtime 'electron\electron.exe'
+$env:HTML_EXPORT_SHARED_TEXTURE_BRIDGE = Join-Path $runtime 'intel\html-frame-export-qsv.cjs'
+node cli.mjs --doctor --backend shared-texture --encoder qsv
+```
+
+截图模式另行设置浏览器路径。以下为示例，请按实际位置调整。
+
+```powershell
+$env:CHROME_PATH = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+node cli.mjs --doctor --backend screenshot --encoder auto
+```
+
+## 导出与验收
+
+在仓库根目录运行。自检显示可选组件状态，实际导出、解码并校验 8 帧计数器，成功后清理测试文件。未使用的可选组件可以缺省。
+
+```sh
+node cli.mjs --doctor
+node cli.mjs - timeline.mp4 --url "http://127.0.0.1:8767/?still=1&mute=1&air=off" --end 600 --backend shared-texture
+node cli.mjs example.html demo.mp4 --start 0 --end 600
+node cli.mjs input.html clip.mp4 --start 120 --end 720 --audio master.wav --encoder auto
+node cli.mjs input.html gpu.mp4 --end 600 --backend shared-texture --encoder nvenc
+node cli.mjs input.html cpu.mp4 --end 600 --backend screenshot --encoder cpu
+```
+
+- 输出文件须为新的 MP4。区间为 `[start,end)`，从 0 开始，600 帧即 10 秒。浏览器静音。音轨以整条时间线的零点对齐，按每帧 800 个采样点裁切，输出 48 kHz 双声道 AAC。音轨过短会报错，允许至多一帧的尾部补齐。
+- `--backend auto` 优先选已配置的共享纹理。缺少桥或启动失败时，若具备截图组件则改用截图。开始写入原始视频后出错会保留现场。显式指定后端时不跨后端回退。
+- `--encoder auto` 在截图路径依次实测 NVENC、QSV、CPU。试编码使用与正式导出一致的 PNG 输入管道。QSV 先试硬件上传，失败后再试普通上传。显式 `qsv`、`nvenc` 不自动换 CPU。`cpu` 使用截图路径的 libx264。
+- 截图默认 `--workers 1 --settleFrames 1`。可尝试 1–4 个独立浏览器和 0–2 次刷新等待。每个实例都有前台页面，避免后台标签页暂停绘制。多实例会增加内存和 GPU 占用。
+- 共享纹理默认 `--sharedTextureScale 2 --sharedTextureSettleFrames 0`。缩放值 1–4，对 1920×1080 页面建议用 2。独立渲染窗口末尾有额外的 8 个 CSS 像素用于帧号校验，页面应按固定设计尺寸布局。输出不含校验条。
+- `performance.fps` 为取帧编码速度，`totalFps` 含启动、封装和验收。共享纹理的 `verifiedMarkers` 为匹配帧数，`misses` 为跳过的未匹配绘制事件。截图路径的 `repeated` 统计连续相同 PNG，静止画面可能正常重复。
+- 验收检查分辨率、帧率、连续 PTS、帧数、全黑帧、完整解码和音频采样数。纯黑画面会触发失败。失败目录可能含本机信息和素材，请勿上传。
+
+## 页面与 Node API
 
 如果页面已经提供 `window.seekTo(seconds, resume, force, step)`，可以省略 `renderFrame`。导出器会在 `siteReady` 成功后自动建立适配器，并以 `seekTo(seconds, false, false, true)` 推进每一帧。带有 `#screen` 和 `#stage` 的时间线页面还会自动切换到静帧布局、暂停 CSS 动画和隐藏编辑控件。
 
-导出器会暂停页面内的音视频元素。页面应使用固定的帧号和时间推进，避免依赖墙钟、显示器刷新、不可控随机数、直播流和未缓存的网络资源。
+使用 `--url` 时，位置参数的输入写成 `-`。Electron worker 强制直连代理模式，并只允许时间线本地服务、data: 和 blob: 资源，避免导出过程中被外部网络请求拖慢或改变画面。
 
-## 命令
-
-```sh
-node cli.mjs input.html output.mp4 --start 0 --end 1800 --encoder auto
-node cli.mjs input.html chapter.mp4 --start 0 --end 1800 --audio master.wav --workers 1
-node cli.mjs input.html fast.mp4 --start 0 --end 1800 --backend shared-texture `
-  --electron "<deployment Electron>" --bridge "<deployment native bridge>" --encoder nvenc
-node cli.mjs - timeline-chapter.mp4 --url "http://127.0.0.1:8767/?still=1&mute=1&air=off" `
-  --start 0 --end 1800 --backend shared-texture `
-  --electron "<deployment Electron>" --bridge "<deployment native bridge>" --encoder nvenc
-```
-
-使用 `--url` 时，位置参数的输入写成 `-`。Electron worker 强制直连代理模式，并只允许时间线本地服务、`data:` 和本地文件资源，避免导出过程中被外部网络请求拖慢或改变画面。
-
-`--settleFrames 1` 是默认值。页面绘制完成后等待一个合成帧即可提交截图。确定性页面可以用 `--settleFrames 0`，需要额外异步绘制时可以用 2。
-
-Intel 机器建议先使用 `--workers 1`。多个页面会共享一个 Chromium 进程，但同时渲染多个页面仍可能争用核显。确认素材和页面允许并行后再增加到 2。
-
-## 性能路线
-
-导出器仍使用通用的 CDP 截图路径，因此不会把 GPU 共享纹理原生句柄带入 npm 包。当前优化包括：
-
-- 去掉原来每帧的第二次 `requestAnimationFrame` 等待
-- 使用 `Page.captureScreenshot` 的 `optimizeForSpeed`，仍保持 PNG 无损
-- 用有限长度的 FFmpeg 输入队列承接背压
-- 用一个 Chromium 进程承载多个页面，减少 GPU 进程和启动开销
-- QSV 使用 `format=nv12` 后优先 `hwupload`，并设置有限的硬件帧队列
-- QSV 硬件上传失败时自动回退到软件帧上传
-- 使用固定的 `n/60` 时间轴和整数 PTS
-
-当前外部 NVENC bridge 在本机通用 Canvas 示例上测得约 39 fps，在 DOM 文本示例上约 23–29 fps。此前七年时间线专用 Canvas/合成页面的 Electron 测试为约 56–110 fps。差异主要来自页面绘制复杂度和 bridge 是否实现 `acquireFast`，不能把通用 DOM 结果当作 GPU 编码器上限。
-
-高性能共享纹理路径使用 Electron 的 `offscreen.useSharedTexture` 加上外部 D3D11、QSV 或 NVENC 桥。它避免 CPU RGBA 读回，桥内部是否需要一次 GPU 复制由适配器决定。包内现在提供了可选的 shared-texture 调度器和 Electron worker，但 Electron 可执行文件与原生桥仍由部署环境提供，不会进入 Git。原生桥需要实现 `acquire(handle,w,h,scale,id)`、`submit()`、`drain()` 和 `abort()`。NVIDIA 桥通常在同一 D3D11 设备上注册 BGRA 纹理并交给 NVENC。Intel 桥需要在 Intel 适配器上打开共享纹理，将 BGRA 转成 NV12 surface，再交给 QSV 或 oneVPL。需要最低延迟时可以额外实现 `acquireFast`，跳过 CPU 读取帧标记，并自行保证 GPU 复制在后续 `submit()` 前完成。桥也可以导出 `create(options)`，根据 `options.encoder` 选择 NVENC 或 QSV，这样两种 GPU 共用同一套页面时钟和校验流程。
-
-## 编码器
-
-`auto` 会依次探测 NVENC、QSV 和 CPU。QSV 探测会先测试硬件上传路径，失败后再测试软件上传路径。最终输出固定为 BT.709、逐行、yuv420p H.264。
-
-设置 `HTML_EXPORT_ELECTRON` 和 `HTML_EXPORT_SHARED_TEXTURE_BRIDGE` 后，`backend=auto` 会优先走 shared-texture。也可以显式传 `--backend shared-texture --electron <path> --bridge <path>`。如果外部桥不可用，显式模式会失败，自动模式才会回退到 CDP 截图。
-
-## 音频和校验
-
-音频由 FFmpeg 按帧区间裁切或补齐到每帧 800 个采样点，统一为 48 kHz 双声道 AAC。浏览器实时音频不会被录入。发布前会校验视频帧数、PTS、黑帧、完整解码帧数、音频时长和解码采样数。失败时保留临时目录供排查，不会覆盖已有输出。
-
-## Node API
+在页面加载时定义 `window.renderFrame(frame, seconds)`，按绝对帧号绘制，异步绘制和视频定位应在 Promise 完成前结束。可用 `window.exportReady` 提供初始化 Promise。固定随机数、暂停墙钟动画、准备本地字体和素材。见 [计数器](example.html)。
 
 ```js
 import { exportHtml } from './index.mjs'
-
-const report = await exportHtml({
-  html: 'input.html',
-  output: 'result.mp4',
-  start: 0,
-  end: 1800,
-  encoder: 'auto',
-  workers: 1,
-  settleFrames: 1,
-  chrome: process.env.CHROME_PATH
+const result = await exportHtml({
+  html: 'input.html', output: 'result.mp4', start: 0, end: 600,
+  encoder: 'auto', backend: 'auto', workers: 1
 })
-console.log(report.encoder, report.performance.fps)
+console.log(result.backend, result.encoder, result.performance)
 ```
 
-## 测试
+可选的 `avcSource(file)` 适合宿主在生成**本地临时 HTML** 时加速短录屏。它用 FFprobe 读取 MP4 视频包，返回一段可嵌入的 JS 表达式。宿主可在生成页面时写入 `const createReader = ${avcSource(file)}`，在浏览器中执行 `const reader = await createReader()`，将 `reader.canvas` 放入画布区域，每帧等待 `reader.draw(源秒数)`，退出镜头后调用 `reader.close()`。它按源时间顺序解码，跳转时从关键帧恢复，无需生成有损代理。
 
-```sh
-npm test
-```
+仅支持零起点、逐行、方形像素、无旋转的恒定帧率 H.264 素材，默认上限 64 MiB。源文件不支持时准备阶段会抛错，没有可用 WebCodecs 解码器时工厂返回空值。宿主应保留普通视频定位方案。该表达式内含压缩视频数据，禁止提交临时 HTML。普通 CLI 不会擅自替换页面中的视频元素。
 
-测试只覆盖参数和校验逻辑，不会把浏览器、FFmpeg 或素材下载到仓库。
+## 外部原生桥接口
+
+Electron 主进程加载本地 CommonJS 或 Node-API 模块，可直接导出桥对象，也可提供 `create(options)` 工厂。桥需匹配运行平台、Electron ABI 或 Node-API 版本和 GPU 适配器。调用保持同步。
+
+| 方法 | 约定 |
+| --- | --- |
+| `acquire(handle,width,height,scale,id)` | 打开 D3D11 共享 BGRA 纹理，安全取得内容后返回 `{observed,copyMs}`。返回前应完成自身所需的复制或同步，调用方随后释放纹理。 |
+| `submit()` | 仅当帧号匹配时编码，返回空值或 `{packet,packetIndex,encodeMs}`。 |
+| `drain()` | 依次交付剩余数据包，最后返回 `{count}`。包是无 B 帧、按显示顺序的 Annex B H.264，每帧一包，序号从 0 连续递增。 |
+| `abort()` | 失败时释放设备、编码会话与资源。 |
+
+`options` 包括宽高、缩放、帧区间和编码器选择。桥可声明 `encoder` 和 `device` 供诊断。Intel 桥可用 D3D11 Video Processor 将 BGRA 转为 NV12，再提交给 oneVPL。NVIDIA 桥可使用 NVENC 注册 GPU 资源。帧号条在画面下方，每位占 8×8 CSS 像素，低位在左，白为 1，值为 `0xa5000000 | id`。桥只需读回这一小段，编码时裁掉校验条。仅实现 `acquireFast` 的桥由自身保证同步，此时不提供帧号条验证。
+
+## 开发检查
+
+`node --test test.mjs` 不需要显卡。硬件验证请分别在目标机器运行 `--doctor`，再用含转场和实际素材的短片复查。
