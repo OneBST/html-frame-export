@@ -189,6 +189,19 @@ app.whenReady().then(async()=>{
     const allow=local||u.protocol==='data:'||u.protocol==='blob:'||(u.protocol==='file:'&&(!url||u.href===hostURL))
     callback({cancel:!allow})
   })
+  // The trusted loopback timeline may send X-Frame-Options: DENY. Electron's
+  // offscreen renderer treats the page as an embedded document, so remove only
+  // that header for the explicitly supplied local origin. Keep all other
+  // response headers and external requests unchanged.
+  ses.webRequest.onHeadersReceived((details,callback)=>{
+    const u=new URL(details.url)
+    if(url&&u.origin===origin&&details.responseHeaders){
+      const responseHeaders={...details.responseHeaders}
+      for(const key of Object.keys(responseHeaders))
+        if(key.toLowerCase()==='x-frame-options')delete responseHeaders[key]
+      callback({responseHeaders})
+    }else callback({})
+  })
   win=new BrowserWindow({show:false,frame:false,useContentSize:true,enableLargerThanScreen:true,
     width:width/scale,height:height/scale+(fastBridge?0:8),
     webPreferences:{session:ses,offscreen:{useSharedTexture:true,deviceScaleFactor:scale},
