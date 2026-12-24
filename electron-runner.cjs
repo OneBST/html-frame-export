@@ -38,7 +38,7 @@ function loadBridge(){
 
 const dir=path.dirname(path.resolve(raw))
 if(!fs.existsSync(dir))fs.mkdirSync(dir,{recursive:true})
-let fd,win,done=false,pending=null,accepted=0,packets=0,events=0,misses=0
+let fd,win,done=false,pending=null,accepted=0,packets=0,events=0,misses=0,device=null
 let firstTime=0,lastTime=0,deadline=0
 const sums={holdMs:0,gapMs:0,copyMs:0,encodeMs:0}
 const now=()=>performance.now()
@@ -97,7 +97,7 @@ async function complete(){
     const elapsed=now()-firstTime
     const meanMs=Object.fromEntries(Object.entries(sums)
       .map(([key,total])=>[key,+(total/Math.max(1,accepted)).toFixed(3)]))
-    emit({backend:'shared-texture',encoder:selectedEncoder||bridge.encoder||opts.encoder||'external',device:bridge.device,frames:accepted,packets,
+    emit({backend:'shared-texture',encoder:selectedEncoder||bridge.encoder||opts.encoder||'external',device:device||bridge.device,frames:accepted,packets,
       events,misses,renderFps:accepted*1000/Math.max(1,elapsed),
       performance:{captureMs:Math.round(elapsed),fps:+(accepted*1000/Math.max(1,elapsed)).toFixed(2),meanMs},
       scale,verifiedMarkers:fastBridge?null:accepted})
@@ -137,6 +137,9 @@ function onPaint(event){
     const result=acquire.call(bridge,handle,width,height,scale,id)
     released=true
     texture.release()
+    if(!device&&result&&result.vendor!==undefined)
+      device={vendor:Number(result.vendor).toString(16),adapter:result.adapter,
+        luid:Number(result.luidHi).toString(16)+':'+Number(result.luidLo).toString(16)}
     const observed=Number(result?.observed)
     if(observed!==id){++misses;return}
     const encoded=bridge.submit()
