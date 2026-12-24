@@ -4,7 +4,7 @@ import {createRequire} from 'node:module'
 import {pathToFileURL} from 'node:url'
 import {spawn,execFileSync} from 'node:child_process'
 import {once} from 'node:events'
-import {createHash} from 'node:crypto'
+import {exportSharedTexture} from './electron-shared-texture.mjs'
 
 const must=(ok,why)=>{if(!ok)throw Error(why)}
 const fps=60
@@ -17,7 +17,7 @@ export const probe=(file,count=false)=>JSON.parse(run('ffprobe',['-v','error',..
 export function muxArgs(master,opts){
  if(!master)return ['-map','0:v:0','-an']
  return ['-i',master,'-map','0:v:0','-map','1:a:0',
-  '-af','aresample=48000,apad,atrim=start_sample='+opts.start*800+':end_sample='+(opts.start+opts.count)*800+',asetpts=PTS-STARTPTS',
+  '-af','aresample=48000:async=0:first_pts=0,apad=whole_len='+(opts.start+opts.count)*800+',atrim=start_sample='+opts.start*800+':end_sample='+(opts.start+opts.count)*800+',asetpts=N/SR/TB',
   '-c:a','aac','-b:a','320k','-ar','48000','-ac','2']
 }
 export function verifyStreams(info,count,hasAudio,sample=false){
@@ -60,14 +60,22 @@ export function finishVideo(raw,master,opts,out){
  return {tmp,streams}
 }
 
-const codecs={
- nvenc:['h264_nvenc','-preset','p5','-rc','vbr','-cq','16','-b:v','0'],
- qsv:['h264_qsv','-preset','medium','-global_quality','16'],
- cpu:['libx264','-preset','veryfast','-crf','16']
+export function muxElementaryH264(raw,out){
+ run('ffmpeg',['-nostdin','-v','error','-xerror','-n','-framerate','60','-f','h264','-i',raw,
+  '-c:v','copy','-bsf:v','setts=pts=N*20000:dts=N*20000:duration=20000:time_base=1/1200000',
+  '-video_track_timescale','1200000','-movflags','+faststart',out])
+ return out
 }
-function videoArgs(name){
- const [codec,...quality]=codecs[name]
- return ['-an','-vf','scale=out_color_matrix=bt709:out_range=tv,format='+(name==='cpu'?'yuv420p':'nv12')+',setsar=1,setfield=prog',
+
+const codecs={
+ nvenc:{codec:'h264_nvenc',quality:['-preset','p5','-rc','vbr','-cq','16','-b:v','0']},
+ qsv:{codec:'h264_qsv',quality:['-preset','veryfast','-global_quality','20','-look_ahead','0','-async_depth','4','-extra_hw_frames','32']},
+ cpu:{codec:'libx264',quality:['-preset','veryfast','-crf','16']}
+}
+export function videoArgs(name,options={}){
+ const {codec,quality}=codecs[name]
+ const upload=name==='qsv'&&options.upload!==false?',hwupload':''
+ return ['-an','-vf','scale=out_color_matrix=bt709:out_range=tv,format='+(name==='cpu'?'yuv420p':'nv12')+upload+',setsar=1,setfield=prog',
   '-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709','-color_range','tv',
   '-c:v',codec,...quality,'-g','120','-bf','0','-fps_mode','passthrough']
 }
@@ -75,16 +83,18 @@ export function selectEncoder(request){
  const failures=[]
  for(const name of request==='auto'?Object.keys(codecs):[request]){
   if(!Object.hasOwn(codecs,name))throw Error('编码器应为 auto、nvenc、qsv 或 cpu')
-  try{
-   execFileSync('ffmpeg',['-nostdin','-v','error','-xerror','-f','lavfi','-i','testsrc=size=3840x2160:rate=60',
-    '-frames:v','4',...videoArgs(name),'-f','null','-'],{timeout:30000,windowsHide:true,stdio:'pipe'})
-   return {name,codec:codecs[name][0],failures}
-  }catch(e){failures.push(name+' '+(e.stderr?.toString().trim()||e.message).slice(0,500))}
+  const variants=name==='qsv'?[true,false]:[false]
+  for(const upload of variants)try{
+   const hardware=upload?['-init_hw_device','qsv=hw','-filter_hw_device','hw']:[]
+   execFileSync('ffmpeg',['-nostdin','-v','error','-xerror',...hardware,'-f','lavfi','-i','testsrc=size=3840x2160:rate=60',
+    '-frames:v','4',...videoArgs(name,{upload}),'-f','null','-'],{timeout:30000,windowsHide:true,stdio:'pipe'})
+   return {name,codec:codecs[name].codec,upload,failures}
+  }catch(e){failures.push(name+(upload?' hwupload':'')+' '+(e.stderr?.toString().trim()||e.message).slice(0,500))}
  }
  throw Error('4K60 编码实测失败\n'+failures.join('\n'))
 }
 
-async function setup(page,source,timing){
+async function setup(page,source,timing,opts){
  const errors=[]
  page.on('pageerror',e=>errors.push(e.message))
  page.on('requestfailed',r=>{
@@ -94,7 +104,7 @@ async function setup(page,source,timing){
  await page.setOfflineMode(true)
  await page.goto(pathToFileURL(source).href,{waitUntil:'domcontentloaded',timeout:30000})
  console.log('正在加载本地字体和图片')
- await page.evaluate(async()=>{
+  await page.evaluate(async settleFrames=>{
   await window.exportReady
   await document.fonts.ready
   await Promise.all([...document.images].filter(i=>i.src).map(i=>{i.loading='eager';return i.decode()}))
@@ -104,10 +114,10 @@ async function setup(page,source,timing){
    const start=performance.now()
    await window.renderFrame(n,n/60)
    const drawn=performance.now()
-   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))
+    for(let i=0;i<settleFrames;i++)await new Promise(resolve=>requestAnimationFrame(resolve))
    return [drawn-start,performance.now()-drawn]
   }
- })
+  },opts.settleFrames)
  const session=await page.createCDPSession()
  await session.send('Emulation.setDeviceMetricsOverride',{width:1920,height:1080,deviceScaleFactor:2,mobile:false})
  return async n=>{
@@ -115,7 +125,13 @@ async function setup(page,source,timing){
   timing.render+=draw
   timing.paintWait+=paint
   const start=performance.now()
-  const {data}=await session.send('Page.captureScreenshot',{format:'png',fromSurface:true,clip:{x:0,y:0,width:1920,height:1080,scale:1}})
+   let data
+   try{
+    ({data}=await session.send('Page.captureScreenshot',{format:'png',fromSurface:true,optimizeForSpeed:true,clip:{x:0,y:0,width:1920,height:1080,scale:1}}))
+   }catch(e){
+    if(!/optimizeForSpeed|unknown parameter/i.test(String(e)))throw e
+    ;({data}=await session.send('Page.captureScreenshot',{format:'png',fromSurface:true,clip:{x:0,y:0,width:1920,height:1080,scale:1}}))
+   }
   timing.screenshot+=performance.now()-start
   if(errors.length)throw Error(errors[0])
   const png=Buffer.from(data,'base64')
@@ -134,33 +150,36 @@ export async function encodeOffline(env,source,raw,opts,log){
  }
  must(puppeteer,'未找到 puppeteer-core，请检查模块目录或 PUPPETEER_ROOT')
  const browsers=[]
+  const gpuArgs=process.platform==='win32'
+   ?['--enable-gpu-rasterization','--enable-zero-copy','--use-angle=d3d11','--disable-gpu-vsync']
+   :['--enable-gpu-rasterization','--enable-zero-copy']
  const launch=()=>puppeteer.launch({executablePath:env.chrome,headless:true,protocolTimeout:45000,args:[
   '--mute-audio','--disable-background-networking','--disable-extensions','--no-first-run',
-  '--disable-background-timer-throttling','--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding','--force-color-profile=srgb']})
+   '--disable-background-timer-throttling','--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding',
+   ...gpuArgs,'--force-color-profile=srgb']})
  let child,done,error
  try{
   const pages=[]
-  for(let i=0;i<Math.min(opts.workers,opts.count);i++){
    const browser=await launch()
    browsers.push(browser)
-   pages.push(await setup(await browser.newPage(),source,timing))
-  }
-  const args=['-nostdin','-hide_banner','-loglevel','warning','-xerror','-n','-f','image2pipe','-framerate','60',
-   '-c:v','png','-i','pipe:0',...videoArgs(env.encoder.name),'-video_track_timescale','60000',raw]
+   for(let i=0;i<Math.min(opts.workers,opts.count);i++)
+    pages.push(await setup(await browser.newPage(),source,timing,opts))
+   const hardware=env.encoder.name==='qsv'&&env.encoder.upload?['-init_hw_device','qsv=hw','-filter_hw_device','hw']:[]
+   const args=['-nostdin','-hide_banner','-loglevel','error','-xerror',...hardware,'-n','-thread_queue_size','256','-f','image2pipe','-framerate','60',
+    '-c:v','png','-i','pipe:0',...videoArgs(env.encoder.name,env.encoder),'-video_track_timescale','60000',raw]
   fs.writeFileSync(log,JSON.stringify(args.slice(0,-1))+'\n',{flag:'wx'})
   child=spawn('ffmpeg',args,{windowsHide:true,stdio:['pipe','ignore','pipe']})
   child.stderr.on('data',b=>fs.appendFileSync(log,b))
   child.stdin.on('error',e=>{error=e})
   done=once(child,'close').then(([code])=>{if(code!==0)error=Error('编码失败，请查看 '+log)},e=>{error=e})
-  let last,repeats=0
+   let last,repeats=0
   const ready=performance.now()
   for(let i=0;i<opts.count;i+=pages.length){
    const batch=await Promise.all(pages.slice(0,opts.count-i).map((get,k)=>get(opts.start+i+k)))
    for(const png of batch){
     if(error)throw error
-    const hash=createHash('sha256').update(png).digest('hex')
-    if(hash===last)repeats++
-    last=hash
+    if(last&&png.length===last.length&&png.equals(last))repeats++
+    last=png
     const sent=performance.now()
     await new Promise((ok,fail)=>child.stdin.write(png,e=>e?fail(e):ok()))
     timing.pipe+=performance.now()-sent
@@ -184,30 +203,43 @@ export async function encodeOffline(env,source,raw,opts,log){
 
 
 /** Export a half-open interval. Only publish an MP4 after full validation. */
-export async function exportHtml({html,output,start=0,end,audio,encoder='auto',workers=1,
+export async function exportHtml({html,output,start=0,end,audio,encoder='auto',workers=1,settleFrames=1,
+ backend='auto',electron=process.env.HTML_EXPORT_ELECTRON,
+ sharedTextureBridge=process.env.HTML_EXPORT_SHARED_TEXTURE_BRIDGE,sharedTextureScale=3,sharedTextureSettleFrames=0,
  chrome=process.env.CHROME_PATH,moduleRoot}){
  must(Number.isSafeInteger(start)&&Number.isSafeInteger(end)&&start>=0&&end>start,'无效帧区间')
  must(Number.isInteger(workers)&&workers>=1&&workers<=4,'workers 取值 1 到 4')
- must(chrome,'请提供 CHROME_PATH')
  must(fs.statSync(html).isFile(),'缺少 HTML')
  must(output.endsWith('.mp4')&&!fs.existsSync(output),'输出应为新的 .mp4 文件')
+ must(Number.isInteger(settleFrames)&&settleFrames>=0&&settleFrames<=2,'settleFrames must be 0, 1 or 2')
+ must(Number.isInteger(sharedTextureScale)&&sharedTextureScale>=1&&sharedTextureScale<=4,'sharedTextureScale must be 1..4')
+ must(Number.isInteger(sharedTextureSettleFrames)&&sharedTextureSettleFrames>=0&&sharedTextureSettleFrames<=2,'sharedTextureSettleFrames must be 0..2')
  if(audio){
   const stream=probe(audio).streams.find(s=>s.codec_type==='audio')
   must(stream&&Number(stream.duration)*60>=end-1,'音轨未覆盖导出区间')
  }
- const env={chrome,moduleRoot,encoder:selectEncoder(encoder)}
- const opts={start,count:end-start,workers}
+ const useShared=backend==='shared-texture'||(backend==='auto'&&electron&&sharedTextureBridge)
+ must(['auto','screenshot','shared-texture'].includes(backend),'backend must be auto, screenshot or shared-texture')
+ if(useShared)must(electron&&sharedTextureBridge,'shared-texture backend needs Electron and a native bridge')
+ else must(chrome,'璇锋彁渚?CHROME_PATH')
+ const env=useShared?null:{chrome,moduleRoot,encoder:selectEncoder(encoder)}
+ const opts={start,count:end-start,workers,settleFrames}
  const dir=path.dirname(path.resolve(output))
  fs.mkdirSync(dir,{recursive:true})
  const job=fs.mkdtempSync(path.join(dir,'.html-export-'))
- const raw=path.join(job,'rendering.mp4'),log=path.join(job,'render.log')
+ const raw=path.join(job,useShared?'rendering.h264':'rendering.mp4'),log=path.join(job,'render.log')
  try{
-  const capture=await encodeOffline(env,path.resolve(html),raw,opts,log)
-  const {tmp,streams}=finishVideo(raw,audio&&path.resolve(audio),opts,job)
+  const capture=useShared
+   ?await exportSharedTexture({html:path.resolve(html),raw,start,count:opts.count,
+      settleFrames:sharedTextureSettleFrames,encoder,electron,bridge:sharedTextureBridge,scale:sharedTextureScale})
+   :await encodeOffline(env,path.resolve(html),raw,opts,log)
+  const source=useShared?muxElementaryH264(raw,path.join(job,'rendering.mp4')):raw
+  const {tmp,streams}=finishVideo(source,audio&&path.resolve(audio),opts,job)
   fs.copyFileSync(tmp,output,fs.constants.COPYFILE_EXCL)
-  for(const file of [tmp,raw,log])fs.unlinkSync(file)
+  for(const file of [tmp,source,raw,log])if(fs.existsSync(file))fs.unlinkSync(file)
   fs.rmdirSync(job)
-  return {encoder:env.encoder.codec,repeated:capture.identicalAdjacentScreenshots,performance:capture.performance,streams}
+  return {backend:useShared?'shared-texture':'screenshot',encoder:capture.encoder||env?.encoder.codec,
+   repeated:capture.identicalAdjacentScreenshots??capture.repeated??0,performance:capture.performance,streams}
  }catch(e){
   console.error('检查临时目录',job)
   throw e

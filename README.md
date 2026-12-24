@@ -1,52 +1,90 @@
-# HTML Frame Export
+﻿# html-frame-export
 
-按指定帧号离线绘制本地 HTML，输出 3840×2160、60 fps、H.264、BT.709 MP4。页面负责时间线，导出器负责浏览器、编码、可选音轨和验证。
+通用的 HTML 固定帧离线导出器。它接收一个本地 HTML、一个半开帧区间 `[start, end)`，输出 3840×2160、60 fps、H.264 MP4，可选加入外部 48 kHz 双声道 AAC 音轨。
+
+包本身不包含 Chromium、FFmpeg、编码器、驱动或项目素材。浏览器和 FFmpeg 由调用方提供，依赖通过 `puppeteer-core` peer dependency 查找。仓库不应提交 `node_modules`、浏览器、视频、日志、临时目录或本机路径。
 
 ## 运行条件
 
-- Node.js 20 或更高版本，并满足所选 puppeteer-core 的 Node.js 版本要求。
-- 外部提供 puppeteer-core。使用 Node.js 正常模块解析，或设置 PUPPETEER_ROOT 指向已有的含 node_modules 的目录。
-- CHROME_PATH 指向已有 Chrome 或 Edge 可执行文件。FFmpeg 和 FFprobe 应在 PATH 中，需包含相应编码器、blackframe 和 metadata 滤镜。
-- 本包不含浏览器、编解码器、驱动或二进制文件。只运行可信的本地页面。
-
-## 命令行
-
-首次运行可在仓库根目录执行 `npm install --no-save puppeteer-core`。已有可用依赖时跳过安装。使用 `ffmpeg -version` 和 `ffprobe -version` 确认命令可用，设置 CHROME_PATH 后运行下方示例。单元测试使用 `node --test test.mjs`。
-
-```sh
-node cli.mjs example.html demo.mp4 --start 0 --end 60
-node cli.mjs example.html clip.mp4 --start 60 --end 180 --audio master.wav --workers 2 --encoder auto
-```
-
-帧区间左闭右开，第二条从第 60 帧开始，共 120 帧。音频以整个时间线的零点为起点，按每帧 800 个采样点裁切，输出 48 kHz 双声道 AAC。浏览器内音频不会录入。省略音轨即导出静音视频。输出文件必须尚不存在。
-
-自动模式先实际试编码 4 帧，按 nvenc、qsv、cpu 顺序选择可用编码器。也可指定单一编码器，失败时中止。workers 为 1 至 4，每个工作进程使用独立浏览器。先用小片段评估内存占用和速度。
+- Node.js 20 或更高版本
+- 外部 `puppeteer-core`
+- `CHROME_PATH` 指向 Chrome 或 Chromium
+- `ffmpeg` 和 `ffprobe` 在 PATH 中
+- `h264_qsv`、`h264_nvenc` 或 `libx264` 至少有一个可用
 
 ## 页面接口
 
-页面在 DOMContentLoaded 前定义 window.renderFrame(frame, seconds)，可以返回 Promise。每次调用都应根据绝对帧号绘制完整画面，支持跳帧和乱序。可通过 window.exportReady 提供启动就绪的 Promise。详见 [计数器示例](example.html)。
+页面在 `DOMContentLoaded` 前或 `window.exportReady` 中准备素材，并提供：
 
-- 逻辑画布为 1920×1080，像素密度为 2。页面需准备本地字体和资源，外部联网处于关闭状态。
-- 固定随机种子，暂停基于墙钟的动画，手动定位 CSS 动画和视频。等待目标视频帧解码完成后再返回。
-- 浏览器逐帧回读 PNG，按序送入 FFmpeg，存在回读和色彩转换开销。60 fps 是输出时间基准。硬件加速用于编码。
+```js
+window.renderFrame = async (frame, seconds) => {
+  // 将所有状态推进到 frame，并完成画布、DOM、SVG 或 WebGL 绘制
+}
+```
 
-## 性能与限制
+导出器会暂停页面内的音视频元素。页面应使用固定的帧号和时间推进，避免依赖墙钟、显示器刷新、不可控随机数、直播流和未缓存的网络资源。
 
-当前实现使用 Chromium 截图、PNG 管道和 FFmpeg。每帧等待页面绘制和两次 requestAnimationFrame，随后执行截图、PNG 编码、传输、解码及色彩转换，最后送入编码器。视频元素频繁 seek 时还可能反复解码关键帧之后的画面。即使硬编启用，导出也可能明显慢于实时播放。
+## 命令
 
-CLI 输出的 performance 包含启动耗时、取帧与编码耗时、实际吞吐率，以及每帧的页面绘制、等待刷新、截图和管道写入平均毫秒数。多浏览器同时工作时这些均值不可直接相加作为总耗时。封装和最终校验另计。
+```sh
+node cli.mjs input.html output.mp4 --start 0 --end 1800 --encoder auto
+node cli.mjs input.html chapter.mp4 --start 0 --end 1800 --audio master.wav --workers 1
+node cli.mjs input.html fast.mp4 --start 0 --end 1800 --backend shared-texture `
+  --electron "<deployment Electron>" --bridge "<deployment native bridge>" --encoder nvenc
+```
 
-当前版本未实现 D3D11 共享纹理。可优先评估连续解码视频素材以及减少截图回读。Intel QSV 和 CPU 已做短片验证，NVENC 仍需实机确认。
+`--settleFrames 1` 是默认值。页面绘制完成后等待一个合成帧即可提交截图。确定性页面可以用 `--settleFrames 0`，需要额外异步绘制时可以用 2。
 
-## Node.js
+Intel 机器建议先使用 `--workers 1`。多个页面会共享一个 Chromium 进程，但同时渲染多个页面仍可能争用核显。确认素材和页面允许并行后再增加到 2。
+
+## 性能路线
+
+导出器仍使用通用的 CDP 截图路径，因此不会把 GPU 共享纹理原生句柄带入 npm 包。当前优化包括：
+
+- 去掉原来每帧的第二次 `requestAnimationFrame` 等待
+- 使用 `Page.captureScreenshot` 的 `optimizeForSpeed`，仍保持 PNG 无损
+- 用有限长度的 FFmpeg 输入队列承接背压
+- 用一个 Chromium 进程承载多个页面，减少 GPU 进程和启动开销
+- QSV 使用 `format=nv12` 后优先 `hwupload`，并设置有限的硬件帧队列
+- QSV 硬件上传失败时自动回退到软件帧上传
+- 使用固定的 `n/60` 时间轴和整数 PTS
+
+当前外部 NVENC bridge 在本机通用 Canvas 示例上测得约 39 fps，在 DOM 文本示例上约 23–29 fps。此前七年时间线专用 Canvas/合成页面的 Electron 测试为约 56–110 fps。差异主要来自页面绘制复杂度和 bridge 是否实现 `acquireFast`，不能把通用 DOM 结果当作 GPU 编码器上限。
+
+高性能共享纹理路径使用 Electron 的 `offscreen.useSharedTexture` 加上外部 D3D11、QSV 或 NVENC 桥。它避免 CPU RGBA 读回，桥内部是否需要一次 GPU 复制由适配器决定。包内现在提供了可选的 shared-texture 调度器和 Electron worker，但 Electron 可执行文件与原生桥仍由部署环境提供，不会进入 Git。原生桥需要实现 `acquire(handle,w,h,scale,id)`、`submit()`、`drain()` 和 `abort()`。NVIDIA 桥通常在同一 D3D11 设备上注册 BGRA 纹理并交给 NVENC。Intel 桥需要在 Intel 适配器上打开共享纹理，将 BGRA 转成 NV12 surface，再交给 QSV 或 oneVPL。需要最低延迟时可以额外实现 `acquireFast`，跳过 CPU 读取帧标记，并自行保证 GPU 复制在后续 `submit()` 前完成。桥也可以导出 `create(options)`，根据 `options.encoder` 选择 NVENC 或 QSV，这样两种 GPU 共用同一套页面时钟和校验流程。
+
+## 编码器
+
+`auto` 会依次探测 NVENC、QSV 和 CPU。QSV 探测会先测试硬件上传路径，失败后再测试软件上传路径。最终输出固定为 BT.709、逐行、yuv420p H.264。
+
+设置 `HTML_EXPORT_ELECTRON` 和 `HTML_EXPORT_SHARED_TEXTURE_BRIDGE` 后，`backend=auto` 会优先走 shared-texture。也可以显式传 `--backend shared-texture --electron <path> --bridge <path>`。如果外部桥不可用，显式模式会失败，自动模式才会回退到 CDP 截图。
+
+## 音频和校验
+
+音频由 FFmpeg 按帧区间裁切或补齐到每帧 800 个采样点，统一为 48 kHz 双声道 AAC。浏览器实时音频不会被录入。发布前会校验视频帧数、PTS、黑帧、完整解码帧数、音频时长和解码采样数。失败时保留临时目录供排查，不会覆盖已有输出。
+
+## Node API
 
 ```js
 import { exportHtml } from './index.mjs'
+
 const report = await exportHtml({
-  html: 'example.html', output: 'result.mp4',
-  start: 0, end: 60, encoder: 'auto', workers: 1
+  html: 'input.html',
+  output: 'result.mp4',
+  start: 0,
+  end: 1800,
+  encoder: 'auto',
+  workers: 1,
+  settleFrames: 1,
+  chrome: process.env.CHROME_PATH
 })
-console.log(report.encoder, report.streams.decodedFrames)
+console.log(report.encoder, report.performance.fps)
 ```
 
-校验覆盖视频格式、连续 PTS、帧数、全黑帧、完整解码及音频采样数。纯黑画面会触发失败。相邻截图完全相同会计数，静态画面也可能重复。使用者需复核素材内容和音画对应关系。失败时保留临时目录供排查，日志可能含本机信息，请勿上传。
+## 测试
+
+```sh
+npm test
+```
+
+测试只覆盖参数和校验逻辑，不会把浏览器、FFmpeg 或素材下载到仓库。

@@ -3,6 +3,8 @@
 !README.md
 !package.json
 !index.mjs
+!electron-runner.cjs
+!electron-shared-texture.mjs
 !cli.mjs
 !example.html
 !test.mjs

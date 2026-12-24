@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {exportHtml,selectEncoder,verifyStreams,muxArgs} from './index.mjs'
+import {exportHtml,selectEncoder,verifyStreams,muxArgs,videoArgs} from './index.mjs'
 
 const video={codec_type:'video',codec_name:'h264',width:3840,height:2160,
  field_order:'progressive',avg_frame_rate:'60/1',r_frame_rate:'60/1',
@@ -22,6 +22,12 @@ test('audio selection is sample accurate',()=>{
  const args=muxArgs('master.wav',{start:60,count:120})
  assert.match(args[args.indexOf('-af')+1],/start_sample=48000:end_sample=144000/)
  assert.ok(muxArgs(null,{}).includes('-an'))
+})
+
+test('qsv uses a bounded hardware upload queue and settleFrames is configurable',()=>{
+ assert.match(videoArgs('qsv',{upload:true}).join(' '),/hwupload/)
+ assert.match(videoArgs('qsv',{upload:true}).join(' '),/extra_hw_frames/)
+ assert.doesNotMatch(videoArgs('qsv',{upload:false}).join(' '),/hwupload/)
 })
 test('fail invalid requests before launching the browser',async()=>{
  for(const options of [{end:0},{end:1.5},{end:5,start:5},{end:1,workers:0},{end:1,workers:5}]){

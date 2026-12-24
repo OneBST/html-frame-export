@@ -2,11 +2,20 @@
 <meta charset="utf-8">
 <title>Frame counter</title>
 <style>
-body {margin:0;display:grid;place-items:center;height:100vh;background:#152238;color:#a5ffe4;font:160px monospace}
+html,body { margin:0; width:100%; height:100%; overflow:hidden; background:#152238 }
+canvas { display:block; width:100%; height:100% }
 </style>
-<output></output>
+<canvas id="stage" width="3840" height="2160"></canvas>
 <script>
-window.renderFrame = frame => {
-  document.querySelector('output').textContent = String(frame).padStart(6,'0')
+const canvas=document.querySelector('#stage')
+const ctx=canvas.getContext('2d',{alpha:false,desynchronized:true})
+ctx.textAlign='center'
+ctx.textBaseline='middle'
+ctx.font='500 160px monospace'
+window.renderFrame=frame=>{
+  ctx.fillStyle='#152238'
+  ctx.fillRect(0,0,canvas.width,canvas.height)
+  ctx.fillStyle='#a5ffe4'
+  ctx.fillText(String(frame).padStart(6,'0'),canvas.width/2,canvas.height/2)
 }
 </script>
