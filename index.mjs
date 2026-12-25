@@ -51,12 +51,13 @@ export function verifyStreams(info,count,hasAudio,sample=false,options={}){
  return {video:v,audio:a||null}
 }
 export function finishVideo(raw,master,opts,out){
+ const fps=opts.fps??defaultFps
  const tmp=path.join(out,'checking.mp4')
  run('ffmpeg',['-nostdin','-v','error','-xerror','-n','-i',raw,...muxArgs(master,opts),'-c:v','copy','-movie_timescale','48000','-movflags','+faststart',tmp])
  const streams=verifyStreams(probe(tmp),opts.count,!!master,false,{width:opts.width,height:opts.height,fps:opts.fps})
  const pts=run('ffprobe',['-v','error','-select_streams','v:0','-show_entries','packet=pts','-of','csv=p=0',tmp]).toString().trim().split(/\s+/).filter(Boolean).map(Number).sort((a,b)=>a-b)
  const [n,d]=streams.video.time_base.split('/').map(Number)
- must(pts.length===opts.count&&pts.every((p,i)=>Math.abs(p*n*opts.fps-i*d)<.01),'视频时间戳不连续')
+ must(pts.length===opts.count&&pts.every((p,i)=>Math.abs(p*n*fps-i*d)<.01),'视频时间戳不连续')
  const checks=run('ffmpeg',['-nostdin','-v','error','-xerror','-i',tmp,'-map','0:v:0','-vf',
   'blackframe=amount=100:threshold=19,metadata=mode=print:key=lavfi.blackframe.pblack:file=-',
   '-fps_mode','passthrough','-progress','pipe:1','-f','null','-']).toString()
