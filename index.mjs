@@ -76,7 +76,7 @@ export function finishVideo(raw,master,opts,out){
 
 export function muxElementaryH264(raw,out,opts={}){
  const fps=opts.fps??defaultFps
- const timescale=videoTimescale(fps),frameTicks=timescale/fps
+ const timescale=1200000,frameTicks=timescale/fps
  run('ffmpeg',['-nostdin','-v','error','-xerror','-n','-framerate',String(fps),'-f','h264','-i',raw,
   '-c:v','copy','-bsf:v','setts=pts=N*'+frameTicks+':dts=N*'+frameTicks+':duration='+frameTicks+':time_base=1/'+timescale,
   '-video_track_timescale',String(timescale),'-movflags','+faststart',out])
