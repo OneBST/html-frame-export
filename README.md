@@ -137,3 +137,9 @@ node --test test.mjs
 ```
 
 硬件验证应在目标机器运行 `node cli.mjs --doctor`，再用短片和真实页面复查。本项目已在 Intel Arc 140V、QSV 和共享纹理后端完成短片验证。若后续瓶颈只剩 HTML 页面自身的绘制时间，继续提高编码器吞吐不会缩短总耗时。
+
+## Intel 原生桥的动态输出
+
+GitHub 源码和 Intel 原生桥都支持独立设置输出宽度、高度和整数帧率。宽度和高度必须是正偶数，帧率范围为 1 到 1000。Intel 桥会把请求的帧率传给 D3D11 视频处理器和 oneVPL 编码器，不再固定为 3840x2160 或 60 fps。
+
+桥的可重建源码位于 `intel/src`。生成的 `intel-vpl.node` 依赖目标机器的 Intel 驱动和 oneVPL 运行时，因此不随 Git 提交。`intel/html-frame-export-qsv.cjs` 需要与生成的 `.node` 文件放在同一目录。

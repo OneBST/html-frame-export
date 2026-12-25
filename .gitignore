@@ -17,6 +17,14 @@
 !runtime.mjs
 !page.cjs
 !verify-export.mjs
+!intel/
+!intel/html-frame-export-qsv.cjs
+!intel/src/
+!intel/src/addon.c
+!intel/src/encoder.h
+!intel/src/frames.h
+!intel/src/smoke.c
+!intel/src/BUILD.md
 
 # Explicit runtime and generated-output patterns for clarity. These remain
 # ignored even if the allow-list is expanded later.
