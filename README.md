@@ -62,6 +62,13 @@ node cli.mjs --doctor --backend shared-texture --encoder qsv
 node cli.mjs --doctor --backend shared-texture --encoder nvenc
 ```
 
+如果 Electron 按 Windows ACL 要求安装在 `Program Files`，可以额外指定路径：
+
+```powershell
+.\scripts\activate-runtime.ps1 -RuntimeRoot 'C:\OtherSoftware\html-frame-export-runtime' -ElectronPath 'C:\Program Files\html-frame-export-runtime\electron\electron.exe' -Gpu intel
+node cli.mjs --doctor --backend shared-texture --encoder qsv
+```
+
 Intel 和 NVIDIA 目录并列存在。激活脚本按 `-Gpu` 选择 bridge，不会把 Intel
 bridge 默认带到 NVIDIA 机器。没有 NVIDIA 原生 bridge 时仍可用 screenshot
 后端和 `--encoder nvenc`。
