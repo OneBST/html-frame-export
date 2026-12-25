@@ -25,6 +25,15 @@
 !intel/src/frames.h
 !intel/src/smoke.c
 !intel/src/BUILD.md
+!nvidia/
+!nvidia/html-frame-export-nvenc.cjs
+!nvidia/src/
+!nvidia/src/BUILD.md
+!nvidia/src/encoder.cc
+!nvidia/src/electron_exports.def
+!nvidia/src/build.ps1
+!scripts/
+!scripts/activate-runtime.ps1
 
 # Explicit runtime and generated-output patterns for clarity. These remain
 # ignored even if the allow-list is expanded later.
@@ -41,6 +50,9 @@ dist/
 .env
 .env.*
 *.node
+*.lib
+*.exp
+nvEncodeAPI.h
 *.exe
 *.tgz
 .npm/

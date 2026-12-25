@@ -30,6 +30,7 @@ C:\OtherSoftware\
     electron\electron.exe
     intel\html-frame-export-qsv.cjs
     nvidia\html-frame-export-nvenc.cjs
+    nvidia\nvenc-bridge.node
 ```
 
 检测顺序是显式参数、环境变量、PATH 中的精确文件名。程序不会递归搜索磁盘、读取注册表或猜测安装路径。
@@ -52,6 +53,18 @@ $env:HTML_EXPORT_ELECTRON = Join-Path $runtime 'electron\electron.exe'
 $env:HTML_EXPORT_SHARED_TEXTURE_BRIDGE = Join-Path $runtime 'intel\html-frame-export-qsv.cjs'
 node cli.mjs --doctor --backend shared-texture --encoder qsv
 ```
+
+仓库提供了 NVIDIA bridge 的可重建源码。NVIDIA 机器可以把生成的
+`nvenc-bridge.node` 放在 `nvidia` 目录，再运行：
+
+```powershell
+.\scripts\activate-runtime.ps1 -RuntimeRoot 'C:\OtherSoftware\html-frame-export-runtime' -Gpu nvidia
+node cli.mjs --doctor --backend shared-texture --encoder nvenc
+```
+
+Intel 和 NVIDIA 目录并列存在。激活脚本按 `-Gpu` 选择 bridge，不会把 Intel
+bridge 默认带到 NVIDIA 机器。没有 NVIDIA 原生 bridge 时仍可用 screenshot
+后端和 `--encoder nvenc`。
 
 截图后端需要另行设置浏览器和 puppeteer-core。
 
@@ -143,3 +156,18 @@ node --test test.mjs
 GitHub 源码和 Intel 原生桥都支持独立设置输出宽度、高度和整数帧率。宽度和高度必须是正偶数，帧率范围为 1 到 1000。Intel 桥会把请求的帧率传给 D3D11 视频处理器和 oneVPL 编码器，不再固定为 3840x2160 或 60 fps。
 
 桥的可重建源码位于 `intel/src`。生成的 `intel-vpl.node` 依赖目标机器的 Intel 驱动和 oneVPL 运行时，因此不随 Git 提交。`intel/html-frame-export-qsv.cjs` 需要与生成的 `.node` 文件放在同一目录。
+
+## NVIDIA 原生桥
+
+NVIDIA bridge 源码位于 `nvidia/src`，wrapper 位于
+`nvidia/html-frame-export-nvenc.cjs`。源码使用 D3D11 共享纹理和 NVIDIA
+Video Codec SDK 的 NVENC API，当前保留已验证的 4K60 低延迟配置、三张输入
+surface、复制完成查询和帧号校验。构建产物依赖目标机器的 Electron/Node-API
+环境、NVIDIA 驱动和 SDK，因此不会进入 npm 包或 Git 的二进制文件。
+
+构建细节见 `nvidia/src/BUILD.md`。修改 NVENC 队列、fence 或 preset 后，应在
+RTX 目标机上跑至少 600 帧，并比较 `performance.fps`、`copyMs`、`encodeMs`
+和 `verifiedMarkers`。只有不降低现有吞吐且通过连续 PTS 验收时才应替换部署桥。
+当前 NVIDIA bridge 明确支持 4K60，wrapper 会拒绝其他帧率和显式适配器参数，
+避免产生错误时间戳或误选 GPU。动态帧率和多 NVIDIA 适配器选择应在独立基准
+通过后再加入。
