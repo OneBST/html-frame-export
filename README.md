@@ -19,6 +19,8 @@
 
 Windows 可以采用下面的目录布局，盘符和目录名可以自行调整。
 
+Electron 的安装目录及其所有父目录需要允许 `ALL APPLICATION PACKAGES` 读取和执行。Windows 上建议把 Electron 放在 `C:\Program Files\html-frame-export-runtime\electron` 这类系统安装目录。自定义目录需要单独检查 ACL，避免给包含其他软件的宽目录放开权限。
+
 ```text
 C:\OtherSoftware\
   ffmpeg\bin\
@@ -134,4 +136,4 @@ Electron 主进程加载桥模块。桥可以直接导出对象，也可以导�
 node --test test.mjs
 ```
 
-硬件验证应在目标机器运行 `node cli.mjs --doctor`，再用短片和真实页面复查。当前开发环境没有 FFmpeg、Electron、浏览器或 Intel 原生桥，因此无法在本机测量 QSV 的实际帧率。若后续瓶颈只剩 HTML 页面自身的绘制时间，继续提高编码器吞吐不会缩短总耗时。
+硬件验证应在目标机器运行 `node cli.mjs --doctor`，再用短片和真实页面复查。本项目已在 Intel Arc 140V、QSV 和共享纹理后端完成短片验证。若后续瓶颈只剩 HTML 页面自身的绘制时间，继续提高编码器吞吐不会缩短总耗时。
