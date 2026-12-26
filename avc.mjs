@@ -4,10 +4,11 @@ import {mediaTool} from './runtime.mjs'
 
 // Opt-in helper for a trusted host staging small local constant-rate AVC clips.
 // Return a JS expression for the host's private HTML, never a public asset.
-export function avcSource(file,{maxBytes=64*1024*1024}={}){
+export function avcSource(file,options={}){
+ const {maxBytes=64*1024*1024}=options
  const size=fs.statSync(file).size
  if(!size||size>maxBytes)throw Error('Clip exceeds the inline AVC budget')
- const probe=(args)=>JSON.parse(execFileSync(mediaTool('ffprobe'),
+ const probe=(args)=>JSON.parse(execFileSync(mediaTool('ffprobe',process.env,options),
   ['-v','error','-select_streams','v:0',...args,'-of','json','-i',file],
   {maxBuffer:16*1024*1024,timeout:30000,windowsHide:true,stdio:'pipe'}))
  const {streams:[s]}=probe(['-show_entries','stream=codec_name,width,height,start_time,avg_frame_rate,time_base,extradata,sample_aspect_ratio,field_order:stream_side_data=rotation','-show_data'])

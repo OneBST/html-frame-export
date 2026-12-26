@@ -31,10 +31,12 @@ placing the SDK header and Node headers in accessible directories.
 
 ```powershell
 .\build.ps1 `
-  -NodeHeaders 'C:\Tools\node-api-headers' `
-  -SdkInclude 'C:\Tools\Video Codec SDK\Interface'
+  -NodeHeaders $env:NODE_API_HEADERS `
+  -SdkInclude $env:NVENC_SDK_INCLUDE
 ```
 
+Set `NODE_API_HEADERS` to the directory containing `node_api.h` and
+`NVENC_SDK_INCLUDE` to the one containing `nvEncodeAPI.h`.
 The script writes `../nvenc-bridge.node` and `../electron.lib`. Both are
 deployment outputs and are ignored by Git.
 
@@ -47,11 +49,20 @@ that wrapper.
 
 ## Verification
 
+From the repository root, place both files from `nvidia/` in `runtime/nvidia/`
+alongside the portable runtime described in the [README](../../README.md).
+Verify in a normal PowerShell session on the target GPU.
+
 ```powershell
-$env:HTML_EXPORT_SHARED_TEXTURE_BRIDGE =
-  'C:\OtherSoftware\html-frame-export-runtime\nvidia\html-frame-export-nvenc.cjs'
-node cli.mjs --doctor --backend shared-texture --encoder nvenc
-node cli.mjs input.html output.mp4 --backend shared-texture --encoder nvenc --end 600
+.\scripts\activate-runtime.ps1 -RuntimeRoot .\runtime -Gpu nvidia -Verify
+```
+
+To use the build output directly without copying it, pass
+`--bridge ./nvidia/html-frame-export-nvenc.cjs` to both commands.
+
+```powershell
+node cli.mjs --doctor --backend shared-texture --encoder nvenc --bridge ./nvidia/html-frame-export-nvenc.cjs
+node cli.mjs example.html test-nvenc.mp4 --end 600 --backend shared-texture --encoder nvenc --bridge ./nvidia/html-frame-export-nvenc.cjs
 ```
 
 Check the report for `device.vendor` equal to `10de`, continuous PTS, 600

@@ -15,72 +15,99 @@
 
 本项目不依赖 HyperFrames CLI、`sharp` 或 GSAP。`puppeteer-core` 只在截图后端使用，并且是可选 peer dependency。只使用正常工作的共享纹理后端时可以不安装它。
 
-## 外部文件布局
+## 免配置运行
 
-Windows 可以采用下面的目录布局，盘符和目录名可以自行调整。
-
-Electron 的安装目录及其所有父目录需要允许 `ALL APPLICATION PACKAGES` 读取和执行。Windows 上建议把 Electron 放在 `C:\Program Files\html-frame-export-runtime\electron` 这类系统安装目录。自定义目录需要单独检查 ACL，避免给包含其他软件的宽目录放开权限。
+把完整的运行时放在 `cli.mjs` 旁的 `runtime/` 目录。导出器始终从自身所在目录查找默认组件，从其他工程调用也一样。使用共享纹理时只需准备与显卡对应的那一种桥。
 
 ```text
-C:\OtherSoftware\
-  ffmpeg\bin\
-    ffmpeg.exe
-    ffprobe.exe
-  html-frame-export-runtime\
-    electron\electron.exe
-    intel\html-frame-export-qsv.cjs
-    nvidia\html-frame-export-nvenc.cjs
-    nvidia\nvenc-bridge.node
+html-frame-export/
+  cli.mjs
+  index.mjs
+  runtime/
+    electron/                     完整发行包，保留 DLL、数据文件和子目录
+      electron.exe
+      icudtl.dat
+      ...
+    ffmpeg/bin/
+      ffmpeg.exe
+      ffprobe.exe
+    intel/
+      html-frame-export-qsv.cjs
+      intel-vpl.node
+    nvidia/
+      html-frame-export-nvenc.cjs
+      nvenc-bridge.node
+    chrome/                       可选，截图模式的完整浏览器目录
+      chrome.exe
 ```
 
-检测顺序是显式参数、环境变量、PATH 中的精确文件名。程序不会递归搜索磁盘、读取注册表或猜测安装路径。
+`runtime/` 与 `runtime.local.json` 不进 Git 或 npm 包。复制工程时单独带上受信任的运行时，或在新机器上配置已有组件。克隆源码不会自动取得二进制依赖。两种桥的包装脚本和构建说明分别在 [intel](intel/src/BUILD.md) 和 [nvidia](nvidia/src/BUILD.md)。请把对应的包装脚本与编译好的原生模块放在同一目录。
 
-| 组件 | PATH 名称 | 手动指定 |
-| --- | --- | --- |
-| FFmpeg 和 FFprobe | `ffmpeg`、`ffprobe` | `--ffmpeg-bin` 或 `HTML_EXPORT_FFMPEG_BIN`，指向包含两者的目录 |
-| Electron | `electron` | `--electron` 或 `HTML_EXPORT_ELECTRON` |
-| 原生桥 | `html-frame-export-qsv`、`html-frame-export-nvenc`、`html-frame-export-bridge` 加 `.cjs` 或 `.node` | `--bridge` 或 `HTML_EXPORT_SHARED_TEXTURE_BRIDGE` |
-| Chrome 系浏览器 | `chrome`、`msedge`、`chromium` 等 | `--chrome` 或 `CHROME_PATH` |
-| puppeteer-core | Node 模块解析 | `PUPPETEER_ROOT` 指向含 `node_modules` 的目录 |
-
-先运行自检可以确认外部组件是否可见。
+在工程根目录的**普通权限 PowerShell** 中执行。Intel 选择 `qsv`，NVIDIA 选择 `nvenc`。这两条命令直接运行 Node，即使 Windows PowerShell 的执行策略为 `Restricted`，也不需要加载 .ps1 或更改执行策略。已有同名 MP4 时请换输出文件名。
 
 ```powershell
-$tools = 'C:\OtherSoftware'
-$runtime = Join-Path $tools 'html-frame-export-runtime'
-$env:HTML_EXPORT_FFMPEG_BIN = Join-Path $tools 'ffmpeg\bin'
-$env:HTML_EXPORT_ELECTRON = Join-Path $runtime 'electron\electron.exe'
-$env:HTML_EXPORT_SHARED_TEXTURE_BRIDGE = Join-Path $runtime 'intel\html-frame-export-qsv.cjs'
-node cli.mjs --doctor --backend shared-texture --encoder qsv
+node cli.mjs --doctor --runtime-root .\runtime --backend shared-texture --encoder qsv
+node cli.mjs example.html test-600.mp4 --end 600 --runtime-root .\runtime --backend shared-texture --encoder qsv
 ```
 
-仓库提供了 NVIDIA bridge 的可重建源码。NVIDIA 机器可以把生成的
-`nvenc-bridge.node` 放在 `nvidia` 目录，再运行：
+如果当前 PowerShell 允许执行本地脚本，也可以用一条命令完成验证。脚本只为当前会话设置组件路径和 `HTML_FRAME_EXPORT_HOME`，检查 Windows 进程处于中完整性级别、未提权，并拒绝 `HTML_EXPORT_NO_SANDBOX=1`。通过 8 帧自检后，脚本在工程目录生成唯一命名的 600 帧示例。省略 `-Verify` 只激活路径。
 
 ```powershell
-.\scripts\activate-runtime.ps1 -RuntimeRoot 'C:\OtherSoftware\html-frame-export-runtime' -Gpu nvidia
-node cli.mjs --doctor --backend shared-texture --encoder nvenc
+.\scripts\activate-runtime.ps1 -RuntimeRoot .\runtime -Gpu intel -Verify
 ```
 
-如果 Electron 按 Windows ACL 要求安装在 `Program Files`，可以额外指定路径：
+## 自定义运行时
+
+组件在同一外部目录时，把 [runtime.example.json](runtime.example.json) 复制为导出器旁的 `runtime.local.json`，只需修改 `runtimeRoot`。组件分散时可以单独指定路径。下面的配置从同级的 `video-tools` 目录加载 Electron 和桥，从 `ffmpeg/bin` 加载 FFmpeg 和 FFprobe。
+
+```json
+{
+  "runtimeRoot": "../video-tools",
+  "ffmpegBin": "../ffmpeg/bin"
+}
+```
+
+JSON 中的相对路径以**配置文件所在目录**为准。CLI、环境变量与 Node API 中的显式相对路径以调用方工作目录为准。可用 `--config FILE`、`HTML_EXPORT_CONFIG`、API 的 `config` 或 PowerShell 脚本的 `-Config` 指定其他文件，替代默认本机配置。请只使用可信的配置和桥。导出器不会到输入 HTML 旁查找运行时配置或原生模块。
+
+| JSON 字段 | CLI | 环境变量 | 用途 |
+| --- | --- | --- | --- |
+| `runtimeRoot` | `--runtime-root` | `HTML_FRAME_EXPORT_RUNTIME` | 含 electron、intel 或 nvidia、ffmpeg 等子目录的根目录 |
+| `electron` | `--electron` | `HTML_EXPORT_ELECTRON` | Electron 可执行文件 |
+| `bridge` | `--bridge` | `HTML_EXPORT_SHARED_TEXTURE_BRIDGE` | 桥的 .cjs 或 .node 入口，Node API 对应 `sharedTextureBridge` |
+| `ffmpegBin` | `--ffmpeg-bin` | `HTML_EXPORT_FFMPEG_BIN` | 同时包含 FFmpeg 和 FFprobe 的目录 |
+| `chrome` | `--chrome` | `CHROME_PATH` | Chrome、Edge 或 Chromium 可执行文件 |
+| `moduleRoot` | `--module-root` | `PUPPETEER_ROOT` | 用于解析 puppeteer-core 的项目目录，通常包含 node_modules |
+
+查找顺序为 CLI 或 API 参数、环境变量、JSON 配置、包内 `runtime/`、PATH 精确文件名。显式指定根目录会取代低优先级的组件位置，同级单项路径优先。`moduleRoot` 独立使用 Node 模块解析。指定了无效的单项路径时该组件会显示缺失。已有 `ffmpeg/bin` 时两个程序必须配齐。程序不递归搜索磁盘，不读注册表。
 
 ```powershell
-.\scripts\activate-runtime.ps1 -RuntimeRoot 'C:\OtherSoftware\html-frame-export-runtime' -ElectronPath 'C:\Program Files\html-frame-export-runtime\electron\electron.exe' -Gpu intel
-node cli.mjs --doctor --backend shared-texture --encoder qsv
+node cli.mjs --print-runtime --encoder qsv
+node cli.mjs --doctor --runtime-root ../video-tools --backend shared-texture --encoder nvenc
+node cli.mjs --doctor --config ./runtime.local.json --backend screenshot --encoder auto
 ```
 
-Intel 和 NVIDIA 目录并列存在。激活脚本按 `-Gpu` 选择 bridge，不会把 Intel
-bridge 默认带到 NVIDIA 机器。没有 NVIDIA 原生 bridge 时仍可用 screenshot
-后端和 `--encoder nvenc`。
+`--print-runtime` 会显示路径、候选后端和 Windows 进程完整性级别，不启动渲染器。`--doctor` 会实际渲染、封装并解码 8 帧。迁移时检查最终报告中的后端、编码器、设备和已验证帧数。显式指定 `--backend shared-texture` 可防止截图回退掩盖启动问题。
 
-截图后端需要另行设置浏览器和 puppeteer-core。
+### 在另一台电脑上使用 NVIDIA
 
-```powershell
-$env:CHROME_PATH = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
-node cli.mjs --doctor --backend screenshot --encoder auto
-```
+先在 [NVIDIA 支持表](https://developer.nvidia.com/video-encode-decode-support-matrix) 核对具体型号的 H.264 YUV 4:2:0 编码能力。两种后端都在运行命令的电脑上工作。路径配置可以复用该机现有工具，不能通过共享目录调用另一台电脑的 GPU。
 
-如果 Windows 沙箱策略阻止 Chrome 读取安装目录，可以临时设置 `HTML_EXPORT_NO_SANDBOX=1` 再运行自检。这个开关会降低浏览器隔离强度，只适合可信的本地 HTML 和受控机器。
+| 已有环境 | 建议的验证方式 |
+| --- | --- |
+| Windows x64、完整 Electron 和匹配的 NVIDIA 桥 | 把 `html-frame-export-nvenc.cjs` 和 `nvenc-bridge.node` 一起放入 `runtime/nvidia/`，运行 `.\scripts\activate-runtime.ps1 -RuntimeRoot .\runtime -Gpu nvidia -Verify`。 |
+| 已经有单独部署的 NVIDIA 桥 | 在本机 JSON 的 `bridge` 字段填入该桥入口。运行 `node cli.mjs --doctor --backend shared-texture --encoder nvenc`。 |
+| 只有浏览器、puppeteer-core 和支持 NVENC 的 FFmpeg | 配好 `chrome`、`moduleRoot` 和 `ffmpegBin`，运行 `node cli.mjs --doctor --backend screenshot --encoder nvenc`。 |
+| GPU 不可用 | 截图模式改用 `--encoder cpu`，需要 FFmpeg 包含 libx264。 |
+
+共享纹理要求 Electron 与 NVENC 使用同一块 NVIDIA GPU。双显卡电脑要核对实际适配器和 `device.vendor`。目前原生桥面向 4K60，固定 60 fps，不支持显式选择适配器。迁移时请显式选择编码器和对应厂商的桥，尤其要检查是否沿用了另一台电脑的 `HTML_EXPORT_SHARED_TEXTURE_BRIDGE`。FFmpeg 能列出 `h264_nvenc` 仅表示该版本编入了编码器，能否建立会话还需目标机实测。
+
+### Windows 启动失败排查
+
+- 先核对 `doctor` 打印的 Electron、桥、FFmpeg 路径和 Windows 完整性级别。普通桌面会话通常显示 `Medium (S-1-16-8192)`。管理员窗口或受限工具进程的结果不能代替普通用户测试。
+- VS Code 或其他 agent 环境若显示 `Low (S-1-16-4096)`，通过平台审批机制在工具沙箱外用普通账号复测，保留 Electron 的浏览器沙箱。脚本激活和真正导出应放在同一次 PowerShell 调用中。详细步骤见 [AGENTS.md](AGENTS.md)。
+- 出现 `install_dir_access.cc` 时，Electron 会[按沙箱令牌检查 icudtl.dat 的读取权限](https://github.com/electron/electron/blob/main/shell/browser/win/install_dir_access.cc)。只看目录上的权限条目不足以确认可以启动。保留旧目录，选用完整、可信的新运行时，在同一个普通权限窗口复测两条命令。无需对整个用户目录授权或关闭浏览器沙箱。
+- 出现 `Renderer launch-failed` 时，检查前面的 GPU、渲染进程退出码和 DLL 日志，核对 Electron 文件、驱动和进程限制。缺少 `intel-vpl.node` 或 `nvenc-bridge.node` 时，检查桥脚本旁的原生模块。诊断不会修改 ACL。
+- 其他工程通过 Node API 调用时，宿主显式传入的工具路径优先。若独立自检通过而宿主仍指向旧目录，请检查宿主本机配置与环境变量，优先只指定导出器位置，让导出器统一选择运行时。
 
 ## 导出
 

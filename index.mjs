@@ -19,10 +19,10 @@ const validateOutput=(width,height,fps)=>{
  must(Number.isSafeInteger(fps)&&fps>0&&fps<=1000,'fps must be an integer from 1 to 1000')
 }
 export const checkAudio=(a,s,fps=defaultFps)=>must(a&&Number.isFinite(+a.duration)&&Math.abs(+a.duration-s)<=1/fps+.0001,'audio duration differs by more than one frame')
-export const run=(tool,args,input)=>execFileSync(['ffmpeg','ffprobe'].includes(tool)?mediaTool(tool):tool,args,{input,stdio:['pipe','pipe','pipe'],windowsHide:true,maxBuffer:96*1024*1024})
-export const probe=(file,count=false)=>JSON.parse(run('ffprobe',['-v','error',...(count?['-count_frames']:[]),
+export const run=(tool,args,input,options={})=>execFileSync(['ffmpeg','ffprobe'].includes(tool)?mediaTool(tool,process.env,options):tool,args,{input,stdio:['pipe','pipe','pipe'],windowsHide:true,maxBuffer:96*1024*1024})
+export const probe=(file,count=false,options={})=>JSON.parse(run('ffprobe',['-v','error',...(count?['-count_frames']:[]),
  '-show_entries','stream=codec_type,codec_name,width,height,field_order,avg_frame_rate,r_frame_rate,pix_fmt,color_space,sample_rate,channels,start_time,duration,duration_ts,time_base,nb_frames,nb_read_frames:format=duration',
- '-of','json','-i',Buffer.isBuffer(file)?'pipe:0':file],Buffer.isBuffer(file)?file:undefined))
+ '-of','json','-i',Buffer.isBuffer(file)?'pipe:0':file],Buffer.isBuffer(file)?file:undefined,options))
 const audioSamples=(frame,fps)=>Math.round(frame*48000/fps)
 export function muxArgs(master,opts){
  if(!master)return ['-map','0:v:0','-an']
@@ -53,12 +53,13 @@ export function verifyStreams(info,count,hasAudio,sample=false,options={}){
 export function finishVideo(raw,master,opts,out){
  const fps=opts.fps??defaultFps
  const tmp=path.join(out,'checking.mp4')
- run('ffmpeg',['-nostdin','-v','error','-xerror','-n','-i',raw,...muxArgs(master,opts),'-c:v','copy','-movie_timescale','48000','-movflags','+faststart',tmp])
- const streams=verifyStreams(probe(tmp),opts.count,!!master,false,{width:opts.width,height:opts.height,fps:opts.fps})
- const pts=run('ffprobe',['-v','error','-select_streams','v:0','-show_entries','packet=pts','-of','csv=p=0',tmp]).toString().trim().split(/\s+/).filter(Boolean).map(Number).sort((a,b)=>a-b)
+ const exec=(tool,args)=>run(tool,args,undefined,opts)
+ exec('ffmpeg',['-nostdin','-v','error','-xerror','-n','-i',raw,...muxArgs(master,opts),'-c:v','copy','-movie_timescale','48000','-movflags','+faststart',tmp])
+ const streams=verifyStreams(probe(tmp,false,opts),opts.count,!!master,false,opts)
+ const pts=exec('ffprobe',['-v','error','-select_streams','v:0','-show_entries','packet=pts','-of','csv=p=0',tmp]).toString().trim().split(/\s+/).filter(Boolean).map(Number).sort((a,b)=>a-b)
  const [n,d]=streams.video.time_base.split('/').map(Number)
  must(pts.length===opts.count&&pts.every((p,i)=>Math.abs(p*n*fps-i*d)<.01),'视频时间戳不连续')
- const checks=run('ffmpeg',['-nostdin','-v','error','-xerror','-i',tmp,'-map','0:v:0','-vf',
+ const checks=exec('ffmpeg',['-nostdin','-v','error','-xerror','-i',tmp,'-map','0:v:0','-vf',
   'blackframe=amount=100:threshold=19,metadata=mode=print:key=lavfi.blackframe.pblack:file=-',
   '-fps_mode','passthrough','-progress','pipe:1','-f','null','-']).toString()
  must(!checks.includes('lavfi.blackframe.pblack'),'检测到纯黑帧，请核对画面')
@@ -67,7 +68,7 @@ export function finishVideo(raw,master,opts,out){
  if(master){
   const samples=audioSamples(opts.count,opts.fps??defaultFps)
   must(+streams.audio.duration_ts===samples&&streams.audio.time_base==='1/48000'&&+streams.audio.start_time===0,'音频呈现时长错误')
-  const decoded=run('ffmpeg',['-nostdin','-v','error','-xerror','-i',tmp,'-map','0:a:0','-c:a','pcm_s16le','-f','framecrc','-'])
+  const decoded=exec('ffmpeg',['-nostdin','-v','error','-xerror','-i',tmp,'-map','0:a:0','-c:a','pcm_s16le','-f','framecrc','-'])
   streams.decodedSamples=decoded.toString().split(/\r?\n/).filter(line=>line.startsWith('0,'))
    .reduce((sum,line)=>sum+Number(line.split(',')[4])/4,0)
   must(streams.decodedSamples===samples,'旁白解码采样数不符 '+streams.decodedSamples+' / '+samples)
@@ -80,7 +81,7 @@ export function muxElementaryH264(raw,out,opts={}){
  const timescale=1200000,frameTicks=timescale/fps
  run('ffmpeg',['-nostdin','-v','error','-xerror','-n','-framerate',String(fps),'-f','h264','-i',raw,
   '-c:v','copy','-bsf:v','setts=pts=N*'+frameTicks+':dts=N*'+frameTicks+':duration='+frameTicks+':time_base=1/'+timescale,
-  '-video_track_timescale',String(timescale),'-movflags','+faststart',out])
+  '-video_track_timescale',String(timescale),'-movflags','+faststart',out],undefined,opts)
  return out
 }
 
@@ -110,7 +111,7 @@ export function pipeArgs(encoder,options={}){
 export function selectEncoder(request='auto',options={}){
  if(request!=='auto'&&!Object.hasOwn(codecs,request))throw Error('编码器应为 auto、nvenc、qsv 或 cpu')
  const width=options.width??defaultWidth,height=options.height??defaultHeight,fps=options.fps??defaultFps
- const ffmpeg=mediaTool('ffmpeg')
+ const ffmpeg=mediaTool('ffmpeg',process.env,options)
  validateOutput(width,height,fps)
  const probeFrame=execFileSync(ffmpeg,['-nostdin','-v','error','-f','lavfi','-i','color=c=gray:s='+width+'x'+height+':r='+fps,
   '-frames:v','1','-pix_fmt','rgb24','-c:v','png','-threads:v','2','-compression_level','1','-f','image2pipe','pipe:1'],
@@ -191,7 +192,7 @@ async function encodeScreenshot(env,source,raw,opts,log){
   }
   const args=[...pipeArgs(env.encoder,{...env.encoder,width:opts.width,height:opts.height,fps:opts.fps}),raw]
   fs.writeFileSync(log,JSON.stringify(args.slice(0,-1))+'\n',{flag:'wx'})
-  child=spawn(mediaTool('ffmpeg'),args,{windowsHide:true,stdio:['pipe','ignore','pipe']})
+  child=spawn(mediaTool('ffmpeg',process.env,opts),args,{windowsHide:true,stdio:['pipe','ignore','pipe']})
   child.stderr.on('data',b=>fs.appendFileSync(log,b))
   child.stdin.on('error',e=>{error=e})
   done=once(child,'close').then(([code])=>{if(code!==0)error=Error('编码失败，请查看 '+log)},e=>{error=e})
@@ -229,7 +230,8 @@ async function encodeScreenshot(env,source,raw,opts,log){
 export async function encodeOffline(env,source,raw,opts,log){
  const backend=opts.backend??env.backend??'auto'
  const encoder=opts.encoder??env.encoder?.name??'auto'
- const runtime=resolveRuntime({...env,backend,encoder})
+ const settings={...env,...opts,backend,encoder}
+ const runtime=resolveRuntime(settings)
  requireBackend(runtime)
  let fallback
  if(runtime.selected==='shared-texture'){
@@ -248,23 +250,23 @@ export async function encodeOffline(env,source,raw,opts,log){
    console.warn('共享纹理初始化失败，改用截图。',fallback)
   }
   if(report){
-   muxElementaryH264(h264,raw,opts)
+   muxElementaryH264(h264,raw,settings)
    fs.unlinkSync(h264)
    report.performance.withLaunchAndMuxMs=Math.round(performance.now()-start)
    fs.writeFileSync(log,JSON.stringify(report,null,2)+'\n',{flag:'wx'})
    return report
   }
  }
- const profile=env.encoder?.codec?env.encoder:selectEncoder(encoder,{width:opts.width,height:opts.height,fps:opts.fps})
+ const profile=env.encoder?.codec?env.encoder:selectEncoder(encoder,settings)
  if(profile.name==='cpu'&&encoder==='auto')console.warn('硬编不可用，改用 CPU',profile.failures)
- const result=await encodeScreenshot({...runtime,encoder:profile},source,raw,opts,log)
+ const result=await encodeScreenshot({...runtime,encoder:profile},source,raw,settings,log)
  return {...result,...(fallback?{fallback}:{})}
 }
 
 /** Export a half-open interval. Only publish an MP4 after full validation. */
 export async function exportHtml({html,url,output,start=0,end,audio,encoder='auto',workers=1,settleFrames=1,
  width=defaultWidth,height=defaultHeight,fps=defaultFps,backend='auto',electron,sharedTextureBridge,sharedTextureScale=2,sharedTextureSettleFrames=0,sharedTextureAdapter,
- chrome,moduleRoot}){
+ chrome,moduleRoot,runtimeRoot,config,ffmpegBin}){
  const began=performance.now()
  validateOutput(width,height,fps)
  must(Number.isSafeInteger(start)&&Number.isSafeInteger(end)&&start>=0&&end>start,'无效帧区间')
@@ -275,12 +277,12 @@ export async function exportHtml({html,url,output,start=0,end,audio,encoder='aut
  must(Number.isInteger(settleFrames)&&settleFrames>=0&&settleFrames<=2,'settleFrames must be 0, 1 or 2')
  must(Number.isInteger(sharedTextureScale)&&sharedTextureScale>=1&&sharedTextureScale<=4,'sharedTextureScale must be 1..4')
  must(Number.isInteger(sharedTextureSettleFrames)&&sharedTextureSettleFrames>=0&&sharedTextureSettleFrames<=2,'sharedTextureSettleFrames must be 0..2')
- mediaTool('ffmpeg')
- mediaTool('ffprobe')
- const env={chrome,moduleRoot,electron,sharedTextureBridge}
+ const env={chrome,moduleRoot,electron,sharedTextureBridge,runtimeRoot,config,ffmpegBin}
+ mediaTool('ffmpeg',process.env,env)
+ mediaTool('ffprobe',process.env,env)
  requireBackend(resolveRuntime({...env,backend,encoder}))
  if(audio){
-  const stream=probe(audio).streams.find(s=>s.codec_type==='audio')
+  const stream=probe(audio,false,env).streams.find(s=>s.codec_type==='audio')
   must(stream&&Number(stream.duration)*fps>=end-1,'音轨未覆盖导出区间')
  }
  const opts={url,start,count:end-start,workers,settleFrames,width,height,fps,backend,encoder,sharedTextureScale,sharedTextureSettleFrames,
@@ -291,7 +293,7 @@ export async function exportHtml({html,url,output,start=0,end,audio,encoder='aut
  const raw=path.join(job,'rendering.mp4'),log=path.join(job,'render.log')
  try{
   const capture=await encodeOffline(env,html&&path.resolve(html),raw,opts,log)
-  const {tmp,streams}=finishVideo(raw,audio&&path.resolve(audio),opts,job)
+  const {tmp,streams}=finishVideo(raw,audio&&path.resolve(audio),{...env,...opts},job)
   fs.copyFileSync(tmp,output,fs.constants.COPYFILE_EXCL)
   for(const file of [tmp,raw,log])fs.unlinkSync(file)
   fs.rmdirSync(job)

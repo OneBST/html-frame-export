@@ -6,6 +6,7 @@
 # Core package sources
 !.gitignore
 !README.md
+!AGENTS.md
 !package.json
 !index.mjs
 !electron-runner.cjs
@@ -15,6 +16,7 @@
 !test.mjs
 !avc.mjs
 !runtime.mjs
+!runtime.example.json
 !page.cjs
 !verify-export.mjs
 !intel/
@@ -38,6 +40,8 @@
 # Explicit runtime and generated-output patterns for clarity. These remain
 # ignored even if the allow-list is expanded later.
 .html-export-*/
+/runtime/
+/runtime.local.json
 node_modules/
 coverage/
 dist/

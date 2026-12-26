@@ -92,7 +92,7 @@ async function testAvc(){
   if(!reader)throw Error('No AVC WebCodecs decoder')
   window.renderFrame=async i=>{
    await reader.draw(ids[i]/60)
-   ctx.drawImage(reader.canvas,0,0,width,height)
+   ctx.drawImage(reader.canvas,0,0,ctx.canvas.width,ctx.canvas.height)
   }
  })
  </script>`)

@@ -57,6 +57,10 @@ function describe(error){
   return String(error)
 }
 const stage=label=>process.stderr.write(`[html-frame-export] ${label}\n`)
+const exitCode=code=>Number.isInteger(code)?`${code} (0x${(code>>>0).toString(16).padStart(8,'0')})`:'unknown'
+app.on('child-process-gone',(_event,details)=>{
+  stage(`${details.type} ${details.reason} exitCode=${exitCode(details.exitCode)}`)
+})
 function writePacket(value){
   if(!value?.packet)return
   if(value.packetIndex!==packets)throw Error('Non-contiguous bridge packet')
@@ -210,7 +214,8 @@ app.whenReady().then(async()=>{
       backgroundThrottling:false,contextIsolation:true,nodeIntegration:false,sandbox:true}})
   win.webContents.setAudioMuted(true)
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
-  win.webContents.on('render-process-gone',(_event,details)=>finish(1,Error('Renderer '+details.reason)))
+  win.webContents.on('render-process-gone',(_event,details)=>
+    finish(1,Error('Renderer '+details.reason+' exitCode='+exitCode(details.exitCode))))
   win.webContents.on('paint',onPaint)
   win.webContents.setFrameRate(paintRate)
   win.webContents.startPainting()
